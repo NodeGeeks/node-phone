@@ -64,6 +64,37 @@ The base URL is the stack's `ApiEndpoint`, for example `https://abc123.execute-a
 
 `extension` on the record is the registered SIP user. `queueName` and `queueExtension` are separate: the queue's name and the queue's own extension. A header or the redirecting URI fills whichever one it actually identifies, and the other stays empty. `X-Queue-Wait-Time` and the other queue-wait headers become `queueWaitSeconds` when they parse as seconds. The phone also patches `ringSeconds`, `talkSeconds` (answered time with hold removed), `holdSeconds`, `muteSeconds`, and `earlyMediaSeconds` from timestamps it observed. It does not send a duration it did not measure. `durationSeconds` is still left for the API. A new call is `ringing`. Answer, including hold, stays `answered`. An unanswered end is `missed`, a SIP error or timeout is `failed`, and `REFER` is `transferred`.
 
+## Call control
+
+Other programs on this computer can control the running phone. Settings → Call control turns on an HTTP server bound to `127.0.0.1` (port `4738` unless you change it). Every request needs `Authorization: Bearer <token>` and a loopback `Host`. A request that carries a browser `Origin` is rejected, so a web page cannot drive the phone. The token is created when you enable the API and is stored with the OS credential store. Show it from that settings panel and paste it into the other program. New token replaces it immediately.
+
+`GET /v1/phone` returns the registered accounts and the live calls. `GET /v1/events` is a server-sent stream of that same snapshot. The other routes are `POST`:
+
+| Path | Body | Action |
+| --- | --- | --- |
+| `/v1/calls` | `{ "number": "1002", "accountId": "optional" }` | Dial. `201` and `{ "callId" }`. |
+| `/v1/calls/{callId}/answer` | none | Answer |
+| `/v1/calls/{callId}/decline` | none | Decline |
+| `/v1/calls/{callId}/ignore` | none | Silence the incoming prompt |
+| `/v1/calls/{callId}/hangup` | none | Hang up or cancel |
+| `/v1/calls/{callId}/hold` | none | Hold |
+| `/v1/calls/{callId}/resume` | none | Resume |
+| `/v1/calls/{callId}/mute` | `{ "muted": true }` | Mute or unmute |
+| `/v1/calls/{callId}/dtmf` | `{ "tones": "12#" }` | Send DTMF |
+| `/v1/calls/{callId}/transfer` | `{ "target": "1003" }` | Blind transfer |
+| `/v1/calls/{callId}/transfer` | `{ "target": "1003", "attended": true }` | Hold and dial the consult |
+| `/v1/calls/{callId}/transfer` | `{ "complete": true }` | Complete the attended transfer |
+| `/v1/calls/{callId}/transfer` | `{ "cancel": true }` | Drop the consult and resume |
+| `/v1/accounts/{accountId}/select` | none | Choose the account used for the next outbound call |
+
+A successful action returns `{ "ok": true }`. Unknown calls and accounts are `404`. The phone not being ready is `503`.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4738/v1/phone
+curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  -d '{"number":"1002"}' http://127.0.0.1:4738/v1/calls
+```
+
 Registration retries use exponential backoff. `401` / `403` / `407` stop the retry until the credentials are saved again or you press Retry. Sleep/wake uses Electron's `powerMonitor` resume event to register again.
 
 ## What a live trunk still has to prove

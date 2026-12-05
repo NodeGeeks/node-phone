@@ -8,9 +8,12 @@ import {
   Tray,
   ipcMain,
 } from "electron";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { parseCallControlState, type CallControlCommand, type CallControlResponse, type CallControlState } from "../shared/call-control";
 import { resolveCallRecordsConfig } from "./call-records-config";
+import { CallControlServer } from "./call-control-server";
 import { CallRecordsSync } from "./call-records-sync";
 import { encryptionStatus } from "./credential-vault";
 import { phoneIcon } from "./icon";
@@ -31,6 +34,11 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let store: PhoneStore | null = null;
 let callRecords: CallRecordsSync | null = null;
+let callControl: CallControlServer | null = null;
+let callControlPort = -1;
+let callControlToken = "";
+let phoneState: CallControlState | null = null;
+const callControlWaiters = new Map<string, { timer: ReturnType<typeof setTimeout>; resolve: (result: CallControlResponse) => void }>();
 let allowQuit = false;
 let quitScheduled = false;
 let missedCount = 0;
@@ -70,6 +78,7 @@ async function boot(): Promise<void> {
   missedCount = store.getSettings().missedCount;
   installPermissions();
   installIpc();
+  await syncCallControl();
   createWindow();
   createTray();
   powerMonitor.on("resume", () => broadcast(IpcEvent.resume));
@@ -154,7 +163,7 @@ function requestQuit(): void {
   broadcast(IpcEvent.shutdown);
   setTimeout(() => {
     allowQuit = true;
-    void stopBridges().finally(() => app.quit());
+    void Promise.all([stopBridges(), callControl?.stop()]).finally(() => app.quit());
   }, 1200);
 }
 
@@ -219,7 +228,32 @@ function installIpc(): void {
     return missedCount;
   });
   handle(Ipc.settingsGet, () => phone().getSettings());
-  handle(Ipc.settingsUpdate, (payload) => phone().updateSettings(asSettingsPatch(payload)));
+  handle(Ipc.settingsUpdate, async (payload) => {
+    const settings = await phone().updateSettings(asSettingsPatch(payload));
+    await syncCallControl();
+    return settings;
+  });
+  handle(Ipc.callControlToken, () => phone().getCallControlToken());
+  ipcMain.on(Ipc.callControlState, (_event, payload: unknown) => {
+    const state = parseCallControlState(payload);
+    if (!state) return;
+    phoneState = state;
+    callControl?.publish(state);
+  });
+  ipcMain.on(Ipc.callControlResult, (_event, payload: unknown) => {
+    if (!payload || typeof payload !== "object") return;
+    const record = payload as { id?: unknown; status?: unknown; body?: unknown };
+    if (typeof record.id !== "string") return;
+    const waiter = callControlWaiters.get(record.id);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    callControlWaiters.delete(record.id);
+    const body =
+      record.body && typeof record.body === "object" && !Array.isArray(record.body)
+        ? (record.body as Record<string, unknown>)
+        : { error: "The phone returned an empty result." };
+    waiter.resolve({ status: typeof record.status === "number" ? record.status : 500, body });
+  });
   handle(Ipc.callRecordsCreate, (payload) => records().create(payload));
   handle(Ipc.callRecordsPatch, (payload) => {
     const message = asCallRecordPatch(payload);
@@ -339,6 +373,53 @@ function asBridgeRequest(input: unknown): BridgeStartRequest {
 function records(): CallRecordsSync {
   if (!callRecords) throw new Error("Call records are not ready.");
   return callRecords;
+}
+
+async function syncCallControl(): Promise<void> {
+  if (!store) return;
+  const settings = store.getSettings().callControl;
+  callControlToken = await store.getCallControlToken();
+  if (!settings.enabled || !callControlToken) {
+    callControlPort = -1;
+    await callControl?.stop();
+    callControl = null;
+    return;
+  }
+  if (callControl && callControlPort === settings.port) {
+    if (phoneState) callControl.publish(phoneState);
+    return;
+  }
+  await callControl?.stop();
+  callControl = new CallControlServer({
+    token: () => callControlToken,
+    handle: askPhone,
+    log: (line) => console.info(`call-control ${line}`),
+  });
+  try {
+    callControlPort = await callControl.start(settings.port);
+    if (phoneState) callControl.publish(phoneState);
+  } catch (error) {
+    await callControl.stop();
+    callControl = null;
+    callControlPort = -1;
+    console.info("call-control listen failed");
+    throw new Error("Call control could not listen on that port. Choose another port and save again.", { cause: error });
+  }
+}
+
+function askPhone(command: CallControlCommand): Promise<CallControlResponse> {
+  if (!mainWindow || mainWindow.webContents.isDestroyed()) {
+    return Promise.resolve({ status: 503, body: { error: "The phone window is not open." } });
+  }
+  const id = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      callControlWaiters.delete(id);
+      resolve({ status: 503, body: { error: "The phone did not answer." } });
+    }, 10_000);
+    callControlWaiters.set(id, { timer, resolve });
+    mainWindow?.webContents.send(IpcEvent.callControlCommand, { id, command });
+  });
 }
 
 function asCallRecordPatch(input: unknown): { callId: string; body: unknown } {

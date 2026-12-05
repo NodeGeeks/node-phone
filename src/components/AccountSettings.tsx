@@ -2,6 +2,7 @@ import { useState } from "react";
 import { DEFAULT_STUN, type SipAccount, type SipAccountDraft, type SipTransport } from "../../shared/types";
 import { useSoftphone } from "../state/SoftphoneContext";
 import { AudioSettings } from "./AudioSettings";
+import { CallControlSettings } from "./CallControlSettings";
 import { CallRecordsSettings } from "./CallRecordsSettings";
 
 const TRANSPORTS: SipTransport[] = ["udp", "tcp", "tls", "ws", "wss"];
@@ -212,6 +213,7 @@ export function AccountSettings() {
 
       <AudioSettings />
       <CallRecordsSettings />
+      <CallControlSettings />
     </div>
   );
 }

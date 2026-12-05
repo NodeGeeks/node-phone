@@ -19,10 +19,14 @@ export const Ipc = {
   encryptionStatus: "system:encryption",
   callRecordsCreate: "call-records:create",
   callRecordsPatch: "call-records:patch",
+  callControlToken: "call-control:token",
+  callControlState: "call-control:state",
+  callControlResult: "call-control:result",
 } as const;
 
 export const IpcEvent = {
   resume: "system:resume",
   shutdown: "system:shutdown",
   notificationAction: "call:notification-action",
+  callControlCommand: "call-control:command",
 } as const;

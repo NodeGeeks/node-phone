@@ -42,6 +42,21 @@ export async function encryptCallRecordsSecret(secret: CallRecordsSecret): Promi
   });
 }
 
+export async function encryptCallControlToken(token: string): Promise<string> {
+  return encryptJson({ token });
+}
+
+export async function decryptCallControlToken(
+  encoded: string,
+): Promise<{ token: string; shouldReEncrypt: boolean }> {
+  const decoded = await decryptJson(encoded);
+  const parsed = asRecord(decoded.value);
+  return {
+    shouldReEncrypt: decoded.shouldReEncrypt,
+    token: typeof parsed.token === "string" ? parsed.token : "",
+  };
+}
+
 export async function decryptCallRecordsSecret(
   encoded: string,
 ): Promise<{ secret: CallRecordsSecret; shouldReEncrypt: boolean }> {

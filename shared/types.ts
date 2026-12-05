@@ -92,12 +92,29 @@ export interface CallRecordsSettingsPatch {
   sessionToken?: string | null;
 }
 
+/** Localhost call-control API. The bearer token stays in the credential store. */
+export interface CallControlSettings {
+  enabled: boolean;
+  port: number;
+  hasToken: boolean;
+}
+
+export interface CallControlSettingsPatch {
+  enabled?: boolean;
+  port?: number;
+  /** Generate a new bearer token. The previous token stops working. */
+  rotateToken?: boolean;
+}
+
+export const DEFAULT_CALL_CONTROL_PORT = 4738;
+
 export interface AppSettings {
   activeAccountId: string | null;
   missedCount: number;
   lastDialed: string;
   audio: AudioPrefs;
   callRecords: CallRecordsSettings;
+  callControl: CallControlSettings;
 }
 
 export interface SettingsPatch {
@@ -106,6 +123,7 @@ export interface SettingsPatch {
   lastDialed?: string;
   audio?: AudioPrefs;
   callRecords?: CallRecordsSettingsPatch;
+  callControl?: CallControlSettingsPatch;
 }
 
 export interface BridgeStartRequest {
@@ -160,6 +178,10 @@ export function emptyCallRecordsSettings(): CallRecordsSettings {
   };
 }
 
+export function emptyCallControlSettings(): CallControlSettings {
+  return { enabled: false, port: DEFAULT_CALL_CONTROL_PORT, hasToken: false };
+}
+
 export function emptySettings(): AppSettings {
   return {
     activeAccountId: null,
@@ -167,5 +189,6 @@ export function emptySettings(): AppSettings {
     lastDialed: "",
     audio: { microphoneId: "", speakerId: "", ringerId: "" },
     callRecords: emptyCallRecordsSettings(),
+    callControl: emptyCallControlSettings(),
   };
 }
