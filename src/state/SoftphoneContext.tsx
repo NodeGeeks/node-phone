@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { controlPhone, executeCallControl, projectCallControl } from "../services/call-control";
 import { SipClientManager } from "../services/SipClientManager";
 import type { SoftphoneSnapshot } from "../types/softphone";
 
@@ -32,6 +33,15 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
         phone.showError(error instanceof Error ? error.message : "The call action failed.");
       });
     });
+    const controlled = controlPhone(phone);
+    const stopControl = window.sipDesktop.callControl.onCommand((request) => {
+      void executeCallControl(controlled, request.command).then((response) => {
+        window.sipDesktop.callControl.result(request.id, response);
+      });
+    });
+    const publish = () => window.sipDesktop.callControl.publish(projectCallControl(phone.getSnapshot()));
+    const stopPublish = phone.subscribe(publish);
+    publish();
     const online = () => void phone.reregisterAll();
     const offline = () => phone.markOffline();
     window.addEventListener("online", online);
@@ -40,6 +50,8 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       stopResume();
       stopShutdown();
       stopActions();
+      stopControl();
+      stopPublish();
       window.removeEventListener("online", online);
       window.removeEventListener("offline", offline);
       phone.release(token);

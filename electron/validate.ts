@@ -4,6 +4,7 @@ import {
   type CallDisposition,
   type CallDirection,
   type CallLogEntry,
+  type CallControlSettingsPatch,
   type CallRecordsSettingsPatch,
   type Contact,
   type SettingsPatch,
@@ -95,6 +96,22 @@ export function asSettingsPatch(input: unknown): SettingsPatch {
   if ("lastDialed" in record) patch.lastDialed = asString(record.lastDialed ?? "", "lastDialed", 128);
   if ("audio" in record) patch.audio = asAudio(record.audio);
   if ("callRecords" in record) patch.callRecords = asCallRecords(record.callRecords);
+  if ("callControl" in record) patch.callControl = asCallControl(record.callControl);
+  return patch;
+}
+
+function asCallControl(input: unknown): CallControlSettingsPatch {
+  const record = asRecord(input, "call control");
+  const patch: CallControlSettingsPatch = {};
+  if ("enabled" in record) patch.enabled = record.enabled === true;
+  if ("port" in record) {
+    const port = asNumber(record.port, "port");
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      throw new Error("Call control port must be between 1024 and 65535.");
+    }
+    patch.port = port;
+  }
+  if (record.rotateToken === true) patch.rotateToken = true;
   return patch;
 }
 

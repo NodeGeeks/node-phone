@@ -1,11 +1,13 @@
 import { app } from "electron";
 import Store from "electron-store";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { takeLeakedSecrets } from "../shared/secrets";
 import {
+  emptyCallControlSettings,
   emptyCallRecordsSettings,
   emptySettings,
   type AppSettings,
+  type CallControlSettings,
   type CallLogEntry,
   type CallRecordsSettings,
   type Contact,
@@ -15,8 +17,10 @@ import {
   type SipTransport,
 } from "../shared/types";
 import {
+  decryptCallControlToken,
   decryptCallRecordsSecret,
   decryptSecret,
+  encryptCallControlToken,
   encryptCallRecordsSecret,
   encryptSecret,
   type CallRecordsSecret,
@@ -47,6 +51,7 @@ interface Database {
   history: CallLogEntry[];
   settings: AppSettings;
   callRecordsSecret: string;
+  callControlToken: string;
 }
 
 const HISTORY_LIMIT = 500;
@@ -65,6 +70,7 @@ export class PhoneStore {
         history: [],
         settings: emptySettings(),
         callRecordsSecret: "",
+        callControlToken: "",
       },
     });
     this.scrubPlaintextSecrets();
@@ -211,7 +217,22 @@ export class PhoneStore {
       lastDialed: stored.lastDialed ?? "",
       audio,
       callRecords: publicCallRecords(stored.callRecords),
+      callControl: publicCallControl(stored.callControl),
     };
+  }
+
+  async getCallControlToken(): Promise<string> {
+    const encoded = this.store.get("callControlToken");
+    if (!encoded) return "";
+    try {
+      const decoded = await decryptCallControlToken(encoded);
+      if (decoded.shouldReEncrypt && decoded.token) {
+        this.store.set("callControlToken", await encryptCallControlToken(decoded.token));
+      }
+      return decoded.token;
+    } catch {
+      return "";
+    }
   }
 
   async getCallRecordsSecret(): Promise<CallRecordsSecret> {
@@ -236,6 +257,7 @@ export class PhoneStore {
       lastDialed: patch.lastDialed === undefined ? current.lastDialed : patch.lastDialed,
       audio: patch.audio ?? current.audio,
       callRecords: current.callRecords,
+      callControl: current.callControl,
     };
     if (patch.callRecords) {
       const existing = await this.getCallRecordsSecret();
@@ -258,6 +280,20 @@ export class PhoneStore {
         hasSessionToken: Boolean(sessionToken),
       };
     }
+    if (patch.callControl) {
+      const existing = await this.getCallControlToken();
+      const token =
+        patch.callControl.rotateToken || (patch.callControl.enabled && !existing)
+          ? randomBytes(32).toString("hex")
+          : existing;
+      this.store.set("callControlToken", token ? await encryptCallControlToken(token) : "");
+      const port = patch.callControl.port ?? current.callControl.port;
+      next.callControl = {
+        enabled: patch.callControl.enabled ?? current.callControl.enabled,
+        port,
+        hasToken: Boolean(token),
+      };
+    }
     this.store.set("settings", {
       activeAccountId: next.activeAccountId,
       missedCount: next.missedCount,
@@ -269,6 +305,11 @@ export class PhoneStore {
         accessKeyId: next.callRecords.accessKeyId,
         hasSecretAccessKey: next.callRecords.hasSecretAccessKey,
         hasSessionToken: next.callRecords.hasSessionToken,
+      },
+      callControl: {
+        enabled: next.callControl.enabled,
+        port: next.callControl.port,
+        hasToken: next.callControl.hasToken,
       },
     });
     return this.getSettings();
@@ -306,6 +347,16 @@ export class PhoneStore {
     }
     this.store.set("secrets", secrets);
   }
+}
+
+function publicCallControl(value: Partial<CallControlSettings> | undefined): CallControlSettings {
+  const defaults = emptyCallControlSettings();
+  const port = value?.port;
+  return {
+    enabled: value?.enabled === true,
+    port: typeof port === "number" && port >= 1024 && port <= 65535 ? port : defaults.port,
+    hasToken: value?.hasToken === true,
+  };
 }
 
 function publicCallRecords(value: Partial<CallRecordsSettings> | undefined): CallRecordsSettings {

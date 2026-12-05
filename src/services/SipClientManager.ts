@@ -17,6 +17,7 @@ import {
   type AccountSecret,
   type CallDisposition,
   type CallLogEntry,
+  type CallControlSettingsPatch,
   type CallRecordsSettingsPatch,
   type SipAccount,
 } from "../../shared/types";
@@ -193,6 +194,15 @@ export class SipClientManager {
     this.audio.setPrefs(audio);
     const settings = await window.sipDesktop.settings.update({ audio });
     this.patch({ settings });
+  }
+
+  async updateCallControl(patch: CallControlSettingsPatch): Promise<void> {
+    const settings = await window.sipDesktop.settings.update({ callControl: patch });
+    this.patch({ settings });
+  }
+
+  async revealCallControlToken(): Promise<string> {
+    return window.sipDesktop.callControl.token();
   }
 
   async updateCallRecords(patch: CallRecordsSettingsPatch): Promise<void> {

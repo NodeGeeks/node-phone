@@ -1,3 +1,4 @@
+import type { CallControlCommand, CallControlResponse, CallControlState } from "./call-control";
 import type { CreateCallBody, PatchCallBody } from "./call-records";
 import type {
   AccountSecret,
@@ -42,6 +43,12 @@ export interface SipDesktopApi {
   callRecords: {
     create: (body: CreateCallBody) => Promise<boolean>;
     patch: (callId: string, body: PatchCallBody) => Promise<boolean>;
+  };
+  callControl: {
+    token: () => Promise<string>;
+    publish: (state: CallControlState) => void;
+    result: (id: string, response: CallControlResponse) => void;
+    onCommand: (listener: (request: { id: string; command: CallControlCommand }) => void) => () => void;
   };
   bridge: {
     start: (request: BridgeStartRequest) => Promise<BridgeStartResult>;

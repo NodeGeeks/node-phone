@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import type { SipDesktopApi } from "../shared/desktop-api";
 import { Ipc, IpcEvent } from "../shared/ipc";
+import type { CallControlCommand, CallControlResponse, CallControlState } from "../shared/call-control";
 import type { NotificationActionPayload } from "../shared/types";
 
 function listen(channel: string, listener: (payload?: unknown) => void): () => void {
@@ -38,6 +39,18 @@ const sipDesktop: SipDesktopApi = {
   callRecords: {
     create: (body) => ipcRenderer.invoke(Ipc.callRecordsCreate, body),
     patch: (callId, body) => ipcRenderer.invoke(Ipc.callRecordsPatch, { callId, body }),
+  },
+  callControl: {
+    token: () => ipcRenderer.invoke(Ipc.callControlToken),
+    publish: (state: CallControlState) => ipcRenderer.send(Ipc.callControlState, state),
+    result: (id: string, response: CallControlResponse) => ipcRenderer.send(Ipc.callControlResult, { id, ...response }),
+    onCommand: (listener) =>
+      listen(IpcEvent.callControlCommand, (payload) => {
+        if (!payload || typeof payload !== "object") return;
+        const record = payload as { id?: unknown; command?: CallControlCommand };
+        if (typeof record.id !== "string" || !record.command) return;
+        listener({ id: record.id, command: record.command });
+      }),
   },
   bridge: {
     start: (request) => ipcRenderer.invoke(Ipc.bridgeStart, request),
