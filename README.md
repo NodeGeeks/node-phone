@@ -75,4 +75,4 @@ Unit tests cover SIP header rewriting, TCP framing, codec ordering, secret strip
 - hold, transfer, or DTMF against a PBX
 - certificate validation against a provider's TLS trunk
 
-Those need a SIP server. Point an account at one and confirm the registration lamp and a test call.
+Those need a SIP server. Point an account at one and confirm the registration lamp and a test call. A local registrar for that check is in [`lab/README.md`](lab/README.md).
