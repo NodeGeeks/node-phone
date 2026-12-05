@@ -3,16 +3,24 @@ import Store from "electron-store";
 import { randomUUID } from "node:crypto";
 import { takeLeakedSecrets } from "../shared/secrets";
 import {
+  emptyCallRecordsSettings,
   emptySettings,
   type AppSettings,
   type CallLogEntry,
+  type CallRecordsSettings,
   type Contact,
   type SettingsPatch,
   type SipAccount,
   type SipAccountDraft,
   type SipTransport,
 } from "../shared/types";
-import { decryptSecret, encryptSecret } from "./credential-vault";
+import {
+  decryptCallRecordsSecret,
+  decryptSecret,
+  encryptCallRecordsSecret,
+  encryptSecret,
+  type CallRecordsSecret,
+} from "./credential-vault";
 
 interface StoredAccount {
   id: string;
@@ -38,6 +46,7 @@ interface Database {
   contacts: Contact[];
   history: CallLogEntry[];
   settings: AppSettings;
+  callRecordsSecret: string;
 }
 
 const HISTORY_LIMIT = 500;
@@ -55,6 +64,7 @@ export class PhoneStore {
         contacts: [],
         history: [],
         settings: emptySettings(),
+        callRecordsSecret: "",
       },
     });
     this.scrubPlaintextSecrets();
@@ -193,14 +203,75 @@ export class PhoneStore {
   }
 
   getSettings(): AppSettings {
-    return this.store.get("settings");
+    const stored = this.store.get("settings");
+    const audio = { ...emptySettings().audio, ...(stored.audio ?? {}) };
+    return {
+      activeAccountId: stored.activeAccountId ?? null,
+      missedCount: stored.missedCount ?? 0,
+      lastDialed: stored.lastDialed ?? "",
+      audio,
+      callRecords: publicCallRecords(stored.callRecords),
+    };
   }
 
-  updateSettings(patch: SettingsPatch): AppSettings {
-    const next = { ...this.store.get("settings"), ...patch };
-    if (patch.audio) next.audio = patch.audio;
-    this.store.set("settings", next);
-    return next;
+  async getCallRecordsSecret(): Promise<CallRecordsSecret> {
+    const encoded = this.store.get("callRecordsSecret");
+    if (!encoded) return { secretAccessKey: "", sessionToken: "" };
+    try {
+      const decoded = await decryptCallRecordsSecret(encoded);
+      if (decoded.shouldReEncrypt) {
+        this.store.set("callRecordsSecret", await encryptCallRecordsSecret(decoded.secret));
+      }
+      return decoded.secret;
+    } catch {
+      return { secretAccessKey: "", sessionToken: "" };
+    }
+  }
+
+  async updateSettings(patch: SettingsPatch): Promise<AppSettings> {
+    const current = this.getSettings();
+    const next: AppSettings = {
+      activeAccountId: patch.activeAccountId === undefined ? current.activeAccountId : patch.activeAccountId,
+      missedCount: patch.missedCount === undefined ? current.missedCount : patch.missedCount,
+      lastDialed: patch.lastDialed === undefined ? current.lastDialed : patch.lastDialed,
+      audio: patch.audio ?? current.audio,
+      callRecords: current.callRecords,
+    };
+    if (patch.callRecords) {
+      const existing = await this.getCallRecordsSecret();
+      const secretAccessKey =
+        patch.callRecords.secretAccessKey === undefined
+          ? existing.secretAccessKey
+          : patch.callRecords.secretAccessKey ?? "";
+      const sessionToken =
+        patch.callRecords.sessionToken === undefined ? existing.sessionToken : patch.callRecords.sessionToken ?? "";
+      if (secretAccessKey || sessionToken) {
+        this.store.set("callRecordsSecret", await encryptCallRecordsSecret({ secretAccessKey, sessionToken }));
+      } else {
+        this.store.set("callRecordsSecret", "");
+      }
+      next.callRecords = {
+        apiBaseUrl: (patch.callRecords.apiBaseUrl ?? current.callRecords.apiBaseUrl).trim(),
+        region: (patch.callRecords.region ?? current.callRecords.region).trim(),
+        accessKeyId: (patch.callRecords.accessKeyId ?? current.callRecords.accessKeyId).trim(),
+        hasSecretAccessKey: Boolean(secretAccessKey),
+        hasSessionToken: Boolean(sessionToken),
+      };
+    }
+    this.store.set("settings", {
+      activeAccountId: next.activeAccountId,
+      missedCount: next.missedCount,
+      lastDialed: next.lastDialed,
+      audio: next.audio,
+      callRecords: {
+        apiBaseUrl: next.callRecords.apiBaseUrl,
+        region: next.callRecords.region,
+        accessKeyId: next.callRecords.accessKeyId,
+        hasSecretAccessKey: next.callRecords.hasSecretAccessKey,
+        hasSessionToken: next.callRecords.hasSessionToken,
+      },
+    });
+    return this.getSettings();
   }
 
   private scrubPlaintextSecrets(): void {
@@ -235,4 +306,15 @@ export class PhoneStore {
     }
     this.store.set("secrets", secrets);
   }
+}
+
+function publicCallRecords(value: Partial<CallRecordsSettings> | undefined): CallRecordsSettings {
+  const defaults = emptyCallRecordsSettings();
+  return {
+    apiBaseUrl: typeof value?.apiBaseUrl === "string" ? value.apiBaseUrl : defaults.apiBaseUrl,
+    region: typeof value?.region === "string" ? value.region : defaults.region,
+    accessKeyId: typeof value?.accessKeyId === "string" ? value.accessKeyId : defaults.accessKeyId,
+    hasSecretAccessKey: value?.hasSecretAccessKey === true,
+    hasSessionToken: value?.hasSessionToken === true,
+  };
 }

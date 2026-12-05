@@ -29,4 +29,6 @@ test("template is one IAM-authenticated call-records stack", () => {
   assert.match(template, /dynamodb:GetItem/);
   assert.match(template, /dynamodb:PutItem/);
   assert.match(template, /dynamodb:Query/);
+  assert.match(template, /extension is that user, not the queue/);
+  assert.match(template, /queueExtension is not an index key/);
 });

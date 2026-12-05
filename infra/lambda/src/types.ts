@@ -28,11 +28,26 @@ export interface CallRecord {
   direction: Direction;
   remoteParty: RemoteParty;
   queueName?: string;
+  /** Queue dialable extension. Not the registered SIP user in `extension`. */
+  queueExtension?: string;
   outboundRule?: OutboundRule;
   startedAt: string;
   answeredAt?: string;
   endedAt?: string;
+  /** Answer-to-end, or start-to-end if never answered. Includes hold. */
   durationSeconds?: number;
+  /** Accumulated hold. Present only when a client measured it. */
+  holdSeconds?: number;
+  /** Accumulated mute. Present only when a client measured it. */
+  muteSeconds?: number;
+  /** Start until answer, or until a miss or failure. */
+  ringSeconds?: number;
+  /** Answered media time with hold removed. */
+  talkSeconds?: number;
+  /** Caller wait in queue, when the PBX reported it. */
+  queueWaitSeconds?: number;
+  /** Early media until answer or end, when early media was observed. */
+  earlyMediaSeconds?: number;
   disposition: Disposition;
   sipCallId?: string;
   metadata?: Record<string, string>;

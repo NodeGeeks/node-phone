@@ -4,6 +4,7 @@ import {
   type CallDisposition,
   type CallDirection,
   type CallLogEntry,
+  type CallRecordsSettingsPatch,
   type Contact,
   type SettingsPatch,
   type SipAccountDraft,
@@ -93,6 +94,28 @@ export function asSettingsPatch(input: unknown): SettingsPatch {
   }
   if ("lastDialed" in record) patch.lastDialed = asString(record.lastDialed ?? "", "lastDialed", 128);
   if ("audio" in record) patch.audio = asAudio(record.audio);
+  if ("callRecords" in record) patch.callRecords = asCallRecords(record.callRecords);
+  return patch;
+}
+
+function asCallRecords(input: unknown): CallRecordsSettingsPatch {
+  const record = asRecord(input, "call records");
+  const patch: CallRecordsSettingsPatch = {};
+  if ("apiBaseUrl" in record) {
+    const apiBaseUrl = asString(record.apiBaseUrl ?? "", "apiBaseUrl", 2048).trim();
+    if (apiBaseUrl && !/^https?:\/\//i.test(apiBaseUrl)) {
+      throw new Error("Call records API base URL must start with https:// or http://.");
+    }
+    patch.apiBaseUrl = apiBaseUrl;
+  }
+  if ("region" in record) {
+    const region = asString(record.region ?? "", "region", 32).trim();
+    if (region && !/^[A-Za-z0-9-]+$/.test(region)) throw new Error("Call records region is invalid.");
+    patch.region = region;
+  }
+  if ("accessKeyId" in record) patch.accessKeyId = asString(record.accessKeyId ?? "", "accessKeyId", 128).trim();
+  if ("secretAccessKey" in record) patch.secretAccessKey = nullableSecret(record.secretAccessKey, "secretAccessKey", 256);
+  if ("sessionToken" in record) patch.sessionToken = nullableSecret(record.sessionToken, "sessionToken", 4096);
   return patch;
 }
 
@@ -125,6 +148,11 @@ function asString(input: unknown, label: string, max: number): string {
 function optionalString(input: unknown, label: string, max: number): string | undefined {
   if (input === undefined || input === null || input === "") return undefined;
   return asString(input, label, max);
+}
+
+function nullableSecret(input: unknown, label: string, max: number): string | null {
+  if (input === null) return null;
+  return asString(input ?? "", label, max);
 }
 
 function asNumber(input: unknown, label: string): number {

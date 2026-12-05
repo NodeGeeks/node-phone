@@ -130,12 +130,14 @@ function fromItem(item: Record<string, unknown>): CallRecord {
 
   assignOptionalString(record, "account", item.account);
   assignOptionalString(record, "queueName", item.queueName);
+  assignOptionalString(record, "queueExtension", item.queueExtension);
   assignOptionalString(record, "answeredAt", item.answeredAt);
   assignOptionalString(record, "endedAt", item.endedAt);
   assignOptionalString(record, "sipCallId", item.sipCallId);
 
   if (item.outboundRule !== undefined) record.outboundRule = readOutboundRule(item.outboundRule);
   if (item.durationSeconds !== undefined) record.durationSeconds = readDuration(item.durationSeconds);
+  assignMeasured(record, item);
   if (item.metadata !== undefined) record.metadata = readMetadata(item.metadata);
   return record;
 }
@@ -169,11 +171,27 @@ function readVersion(value: unknown): number {
   return value;
 }
 
+const MEASURED_SECONDS = [
+  "holdSeconds",
+  "muteSeconds",
+  "ringSeconds",
+  "talkSeconds",
+  "queueWaitSeconds",
+  "earlyMediaSeconds",
+] as const;
+
 function readDuration(value: unknown): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
     throw new Error("Call record has an invalid durationSeconds");
   }
   return value;
+}
+
+function assignMeasured(record: CallRecord, item: Record<string, unknown>): void {
+  for (const key of MEASURED_SECONDS) {
+    if (item[key] === undefined) continue;
+    record[key] = readDuration(item[key]);
+  }
 }
 
 function readOutboundRule(value: unknown): OutboundRule {
@@ -197,7 +215,7 @@ function readMetadata(value: unknown): Record<string, string> {
 
 function assignOptionalString(
   record: CallRecord,
-  key: "account" | "queueName" | "answeredAt" | "endedAt" | "sipCallId",
+  key: "account" | "queueName" | "queueExtension" | "answeredAt" | "endedAt" | "sipCallId",
   value: unknown,
 ): void {
   if (value === undefined) return;

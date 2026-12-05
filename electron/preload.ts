@@ -35,6 +35,10 @@ const sipDesktop: SipDesktopApi = {
     get: () => ipcRenderer.invoke(Ipc.settingsGet),
     update: (patch) => ipcRenderer.invoke(Ipc.settingsUpdate, patch),
   },
+  callRecords: {
+    create: (body) => ipcRenderer.invoke(Ipc.callRecordsCreate, body),
+    patch: (callId, body) => ipcRenderer.invoke(Ipc.callRecordsPatch, { callId, body }),
+  },
   bridge: {
     start: (request) => ipcRenderer.invoke(Ipc.bridgeStart, request),
     stop: (accountId) => ipcRenderer.invoke(Ipc.bridgeStop, accountId),
