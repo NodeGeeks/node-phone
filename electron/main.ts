@@ -1,0 +1,352 @@
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  powerMonitor,
+  session,
+  Tray,
+  ipcMain,
+} from "electron";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { encryptionStatus } from "./credential-vault";
+import { phoneIcon } from "./icon";
+import { PhoneStore } from "./persistence";
+import { SipTransportBridge } from "./sip-transport-bridge";
+import { asAccountDraft, asCallLog, asContact, asId, asSettingsPatch } from "./validate";
+import { Ipc, IpcEvent } from "../shared/ipc";
+import type { BridgeStartRequest, IncomingCallNotice, SipTransport } from "../shared/types";
+
+const hasLock = app.requestSingleInstanceLock();
+if (!hasLock) {
+  app.quit();
+} else {
+  void boot();
+}
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let store: PhoneStore | null = null;
+let allowQuit = false;
+let quitScheduled = false;
+let missedCount = 0;
+const bridges = new Map<string, SipTransportBridge>();
+const notices = new Map<string, Notification>();
+
+async function boot(): Promise<void> {
+  app.setName("node-phone");
+  app.setAppUserModelId("com.nodephone.desktop");
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+    ]),
+  );
+
+  await app.whenReady();
+  store = new PhoneStore();
+  missedCount = store.getSettings().missedCount;
+  installPermissions();
+  installIpc();
+  createWindow();
+  createTray();
+  powerMonitor.on("resume", () => broadcast(IpcEvent.resume));
+  app.on("activate", () => showWindow());
+  app.on("second-instance", () => showWindow());
+  app.on("before-quit", (event) => {
+    if (allowQuit) return;
+    event.preventDefault();
+    requestQuit();
+  });
+}
+
+function createWindow(): void {
+  const window = new BrowserWindow({
+    width: 420,
+    height: 760,
+    minWidth: 380,
+    minHeight: 640,
+    show: false,
+    title: "NodePhone",
+    backgroundColor: "#10141f",
+    autoHideMenuBar: true,
+    icon: phoneIcon(128),
+    webPreferences: {
+      preload: preloadScript(),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow = window;
+  window.once("ready-to-show", () => window.show());
+  window.on("close", (event) => {
+    if (allowQuit) return;
+    event.preventDefault();
+    window.hide();
+  });
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  if (devUrl) void window.loadURL(devUrl);
+  else void window.loadFile(path.join(__dirname, "../renderer/index.html"));
+}
+
+function createTray(): void {
+  tray = new Tray(phoneIcon(32, missedCount > 0));
+  tray.setToolTip(trayTip());
+  tray.on("click", () => showWindow());
+  refreshTrayMenu();
+}
+
+function refreshTrayMenu(): void {
+  tray?.setImage(phoneIcon(32, missedCount > 0));
+  tray?.setToolTip(trayTip());
+  tray?.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Show NodePhone", click: () => showWindow() },
+      { label: missedCount > 0 ? `Missed calls (${missedCount})` : "No missed calls", enabled: false },
+      { type: "separator" },
+      { label: "Quit", click: () => requestQuit() },
+    ]),
+  );
+  try {
+    app.setBadgeCount(missedCount);
+  } catch {
+    // Badge counts are desktop-environment specific.
+  }
+}
+
+function trayTip(): string {
+  if (missedCount > 0) return `NodePhone — ${missedCount} missed`;
+  return "NodePhone";
+}
+
+function showWindow(): void {
+  if (!mainWindow) createWindow();
+  mainWindow?.show();
+  mainWindow?.focus();
+}
+
+function requestQuit(): void {
+  if (quitScheduled) return;
+  quitScheduled = true;
+  broadcast(IpcEvent.shutdown);
+  setTimeout(() => {
+    allowQuit = true;
+    void stopBridges().finally(() => app.quit());
+  }, 1200);
+}
+
+function broadcast(channel: string, payload?: unknown): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send(channel, payload);
+  }
+}
+
+function installPermissions(): void {
+  const allowed = new Set(["media", "mediaKeySystem", "notifications", "audioCapture", "speaker-selection"]);
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(allowed.has(permission));
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
+  if (!process.env.ELECTRON_RENDERER_URL) {
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          "Content-Security-Policy": [
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* wss: https: stun: turn: turns:; worker-src 'self' blob:",
+          ],
+        },
+      });
+    });
+  }
+}
+
+function installIpc(): void {
+  const phone = () => {
+    if (!store) throw new Error("Storage is not ready.");
+    return store;
+  };
+  handle(Ipc.accountsList, () => phone().listAccounts());
+  handle(Ipc.accountsSave, (payload) => phone().saveAccount(asAccountDraft(payload)));
+  handle(Ipc.accountsRemove, async (payload) => {
+    const id = asId(payload);
+    await stopBridge(id);
+    return phone().removeAccount(id);
+  });
+  handle(Ipc.credentialsGet, (payload) => phone().getSecret(asId(payload)));
+  handle(Ipc.contactsList, () => phone().listContacts());
+  handle(Ipc.contactsSave, (payload) => phone().saveContact(asContact(payload)));
+  handle(Ipc.contactsRemove, (payload) => phone().removeContact(asId(payload)));
+  handle(Ipc.historyList, () => phone().listHistory());
+  handle(Ipc.historyAdd, (payload) => {
+    const result = phone().addHistory(asCallLog(payload));
+    missedCount = result.missedCount;
+    refreshTrayMenu();
+    return result;
+  });
+  handle(Ipc.historyClear, () => {
+    const result = phone().clearHistory();
+    missedCount = 0;
+    refreshTrayMenu();
+    return result;
+  });
+  handle(Ipc.historyMarkSeen, () => {
+    missedCount = phone().markHistorySeen();
+    refreshTrayMenu();
+    return missedCount;
+  });
+  handle(Ipc.settingsGet, () => phone().getSettings());
+  handle(Ipc.settingsUpdate, (payload) => phone().updateSettings(asSettingsPatch(payload)));
+  handle(Ipc.bridgeStart, (payload) => startBridge(asBridgeRequest(payload)));
+  handle(Ipc.bridgeStop, (payload) => stopBridge(asId(payload)));
+  handle(Ipc.notifyIncoming, (payload) => {
+    showIncoming(asNotice(payload));
+  });
+  handle(Ipc.notifyDismiss, (payload) => {
+    dismissIncoming(asId(payload));
+  });
+  handle(Ipc.encryptionStatus, () => encryptionStatus());
+}
+
+function handle(channel: string, fn: (payload: unknown) => unknown): void {
+  ipcMain.handle(channel, async (_event, payload: unknown) => {
+    try {
+      return await fn(payload);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Request failed.";
+      throw new Error(message, { cause: error });
+    }
+  });
+}
+
+async function startBridge(request: BridgeStartRequest) {
+  await stopBridge(request.accountId);
+  const bridge = new SipTransportBridge();
+  try {
+    const result = await bridge.start(request);
+    bridges.set(request.accountId, bridge);
+    return result;
+  } catch (error) {
+    await bridge.stop().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function stopBridge(accountId: string): Promise<void> {
+  const bridge = bridges.get(accountId);
+  bridges.delete(accountId);
+  if (bridge) await bridge.stop();
+}
+
+async function stopBridges(): Promise<void> {
+  const running = [...bridges.values()];
+  bridges.clear();
+  await Promise.all(running.map((bridge) => bridge.stop().catch(() => undefined)));
+}
+
+function showIncoming(notice: IncomingCallNotice): void {
+  mainWindow?.flashFrame(true);
+  tray?.setToolTip(`Incoming call from ${notice.remoteName || notice.remoteNumber}`);
+  if (!Notification.isSupported()) return;
+  const body = [notice.remoteName || notice.remoteNumber, notice.accountLabel].filter(Boolean).join(" · ");
+  let notification: Notification;
+  try {
+    notification = new Notification({
+      title: "Incoming call",
+      body,
+      urgency: "critical",
+      actions: [
+        { type: "button", text: "Answer" },
+        { type: "button", text: "Decline" },
+      ],
+    });
+  } catch {
+    notification = new Notification({ title: "Incoming call", body, urgency: "critical" });
+  }
+  notification.on("click", () => {
+    showWindow();
+    broadcast(IpcEvent.notificationAction, { callId: notice.callId, action: "show" });
+  });
+  notification.on("action", (_event, index) => {
+    showWindow();
+    broadcast(IpcEvent.notificationAction, {
+      callId: notice.callId,
+      action: index === 0 ? "answer" : "decline",
+    });
+  });
+  notification.show();
+  notices.set(notice.callId, notification);
+}
+
+function dismissIncoming(callId: string): void {
+  notices.get(callId)?.close();
+  notices.delete(callId);
+  mainWindow?.flashFrame(false);
+  refreshTrayMenu();
+}
+
+function asBridgeRequest(input: unknown): BridgeStartRequest {
+  if (!input || typeof input !== "object") throw new Error("Invalid bridge request.");
+  const record = input as Record<string, unknown>;
+  const transport = record.transport;
+  if (transport !== "udp" && transport !== "tcp" && transport !== "tls") {
+    throw new Error("The bridge supports UDP, TCP, and TLS.");
+  }
+  const targetHost = requiredText(record.targetHost, "target host");
+  const targetPort = record.targetPort;
+  if (typeof targetPort !== "number" || targetPort < 1 || targetPort > 65535) {
+    throw new Error("Target port is invalid.");
+  }
+  const stunServer = typeof record.stunServer === "string" ? record.stunServer : undefined;
+  return {
+    accountId: requiredText(record.accountId, "account id"),
+    transport: transport as Exclude<SipTransport, "ws" | "wss">,
+    targetHost,
+    targetPort,
+    tlsVerify: record.tlsVerify !== false,
+    stunServer,
+  };
+}
+
+function asNotice(input: unknown): IncomingCallNotice {
+  if (!input || typeof input !== "object") throw new Error("Invalid call notification.");
+  const record = input as Record<string, unknown>;
+  return {
+    callId: requiredText(record.callId, "call id"),
+    remoteName: text(record.remoteName),
+    remoteNumber: text(record.remoteNumber),
+    accountLabel: text(record.accountLabel),
+  };
+}
+
+function requiredText(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 253) {
+    throw new Error(`Invalid ${label}.`);
+  }
+  return value.trim();
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.slice(0, 180) : "";
+}
+
+function preloadScript(): string {
+  const directory = path.join(__dirname, "../preload");
+  for (const name of ["preload.cjs", "index.js", "preload.js", "index.mjs", "preload.mjs"]) {
+    const candidate = path.join(directory, name);
+    if (existsSync(candidate)) return candidate;
+  }
+  return path.join(directory, "index.js");
+}
