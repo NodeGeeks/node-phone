@@ -10,6 +10,8 @@ import {
 } from "electron";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { resolveCallRecordsConfig } from "./call-records-config";
+import { CallRecordsSync } from "./call-records-sync";
 import { encryptionStatus } from "./credential-vault";
 import { phoneIcon } from "./icon";
 import { PhoneStore } from "./persistence";
@@ -28,6 +30,7 @@ if (!hasLock) {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let store: PhoneStore | null = null;
+let callRecords: CallRecordsSync | null = null;
 let allowQuit = false;
 let quitScheduled = false;
 let missedCount = 0;
@@ -56,6 +59,14 @@ async function boot(): Promise<void> {
 
   await app.whenReady();
   store = new PhoneStore();
+  callRecords = new CallRecordsSync(async () => {
+    if (!store) return null;
+    return resolveCallRecordsConfig(
+      store.getSettings().callRecords,
+      await store.getCallRecordsSecret(),
+      process.env,
+    );
+  });
   missedCount = store.getSettings().missedCount;
   installPermissions();
   installIpc();
@@ -209,6 +220,11 @@ function installIpc(): void {
   });
   handle(Ipc.settingsGet, () => phone().getSettings());
   handle(Ipc.settingsUpdate, (payload) => phone().updateSettings(asSettingsPatch(payload)));
+  handle(Ipc.callRecordsCreate, (payload) => records().create(payload));
+  handle(Ipc.callRecordsPatch, (payload) => {
+    const message = asCallRecordPatch(payload);
+    return records().patch(message.callId, message.body);
+  });
   handle(Ipc.bridgeStart, (payload) => startBridge(asBridgeRequest(payload)));
   handle(Ipc.bridgeStop, (payload) => stopBridge(asId(payload)));
   handle(Ipc.notifyIncoming, (payload) => {
@@ -318,6 +334,20 @@ function asBridgeRequest(input: unknown): BridgeStartRequest {
     tlsVerify: record.tlsVerify !== false,
     stunServer,
   };
+}
+
+function records(): CallRecordsSync {
+  if (!callRecords) throw new Error("Call records are not ready.");
+  return callRecords;
+}
+
+function asCallRecordPatch(input: unknown): { callId: string; body: unknown } {
+  if (!input || typeof input !== "object") throw new Error("Invalid call record update.");
+  const record = input as Record<string, unknown>;
+  if (typeof record.callId !== "string" || !record.callId.trim() || record.callId.length > 128) {
+    throw new Error("Invalid call id.");
+  }
+  return { callId: record.callId, body: record.body };
 }
 
 function asNotice(input: unknown): IncomingCallNotice {

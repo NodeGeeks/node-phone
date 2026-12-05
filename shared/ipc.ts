@@ -17,6 +17,8 @@ export const Ipc = {
   notifyIncoming: "notify:incoming",
   notifyDismiss: "notify:dismiss",
   encryptionStatus: "system:encryption",
+  callRecordsCreate: "call-records:create",
+  callRecordsPatch: "call-records:patch",
 } as const;
 
 export const IpcEvent = {

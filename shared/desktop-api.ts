@@ -1,3 +1,4 @@
+import type { CreateCallBody, PatchCallBody } from "./call-records";
 import type {
   AccountSecret,
   AppSettings,
@@ -37,6 +38,10 @@ export interface SipDesktopApi {
   settings: {
     get: () => Promise<AppSettings>;
     update: (patch: SettingsPatch) => Promise<AppSettings>;
+  };
+  callRecords: {
+    create: (body: CreateCallBody) => Promise<boolean>;
+    patch: (callId: string, body: PatchCallBody) => Promise<boolean>;
   };
   bridge: {
     start: (request: BridgeStartRequest) => Promise<BridgeStartResult>;

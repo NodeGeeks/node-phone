@@ -1,10 +1,11 @@
 import { build } from "esbuild";
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { globSync, mkdirSync } from "node:fs";
 
+const entryPoints = globSync(["shared/**/*.test.ts", "electron/**/*.test.ts"]);
 mkdirSync("out-test", { recursive: true });
 await build({
-  entryPoints: ["shared/protocol.test.ts", "electron/sip-transport-bridge.test.ts"],
+  entryPoints,
   bundle: true,
   platform: "node",
   format: "esm",
@@ -14,10 +15,7 @@ await build({
   external: ["electron"],
 });
 
-const child = spawn(
-  process.execPath,
-  ["--test", "out-test/shared/protocol.test.js", "out-test/electron/sip-transport-bridge.test.js"],
-  { stdio: "inherit" },
-);
+const outputs = entryPoints.map((file) => `out-test/${file.replace(/\.ts$/, ".js")}`);
+const child = spawn(process.execPath, ["--test", ...outputs], { stdio: "inherit" });
 const code = await new Promise((resolve) => child.on("exit", resolve));
 process.exit(code ?? 1);

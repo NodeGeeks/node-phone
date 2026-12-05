@@ -11,7 +11,15 @@ import {
   type Session,
   type SessionDescriptionHandler,
 } from "sip.js";
-import { emptySettings, type AccountSecret, type CallDisposition, type CallLogEntry, type SipAccount } from "../../shared/types";
+import { CallRecordReporter, parseInviteHints, type HeaderBag } from "../../shared/call-records";
+import {
+  emptySettings,
+  type AccountSecret,
+  type CallDisposition,
+  type CallLogEntry,
+  type CallRecordsSettingsPatch,
+  type SipAccount,
+} from "../../shared/types";
 import type { CallView, LineState, LineStatus, SoftphoneSnapshot } from "../types/softphone";
 import { AudioManager } from "./AudioManager";
 import { explainSipStatus, isAuthFailure } from "./diagnostics";
@@ -34,12 +42,19 @@ interface LiveCall {
   account: SipAccount;
   disposition?: CallDisposition;
   answered: boolean;
+  failed: boolean;
+  transferred: boolean;
+  finishQueued: boolean;
   qualityTimer?: ReturnType<typeof setInterval>;
   finished: boolean;
 }
 
 export class SipClientManager {
   readonly audio = new AudioManager();
+  private readonly records = new CallRecordReporter({
+    create: (body) => window.sipDesktop.callRecords.create(body),
+    patch: (callId, body) => window.sipDesktop.callRecords.patch(callId, body),
+  });
   private token = 0;
   private chain: Promise<void> = Promise.resolve();
   private accounts: SipAccount[] = [];
@@ -175,6 +190,11 @@ export class SipClientManager {
     this.patch({ settings });
   }
 
+  async updateCallRecords(patch: CallRecordsSettingsPatch): Promise<void> {
+    const settings = await window.sipDesktop.settings.update({ callRecords: patch });
+    this.patch({ settings });
+  }
+
   async saveContact(contact: SoftphoneSnapshot["contacts"][number]): Promise<void> {
     const contacts = await window.sipDesktop.contacts.save(contact);
     this.patch({ contacts });
@@ -216,19 +236,36 @@ export class SipClientManager {
     const live = this.trackCall(inviter, account, "outgoing", options?.parentCallId);
     this.bindMedia(inviter, live.view.id);
     inviter.stateChange.addListener((state) => this.onSessionState(live, state));
-    await inviter.invite({
-      requestDelegate: {
-        onProgress: (response) => {
-          const code = response.message.statusCode ?? 0;
-          if (code === 180) this.patchCall(live.view.id, { phase: "ringing" });
-          if (code === 183) {
-            this.patchCall(live.view.id, { phase: "connecting", earlyMedia: true });
-            this.pullRemote(inviter, live.view.id);
-          }
-          this.syncTones();
+    try {
+      await inviter.invite({
+        requestDelegate: {
+          onProgress: (response) => {
+            const code = response.message.statusCode ?? 0;
+            if (code === 180) this.patchCall(live.view.id, { phase: "ringing" });
+            if (code === 183) {
+              this.patchCall(live.view.id, { phase: "connecting", earlyMedia: true });
+              this.pullRemote(inviter, live.view.id);
+            }
+            this.noteCallHints(live, response.message);
+            this.syncTones();
+          },
+          onAccept: (response) => {
+            this.noteCallHints(live, response.message);
+          },
+          onReject: (response) => {
+            const code = response.message.statusCode ?? 0;
+            if (code >= 400 && code !== 487) live.failed = true;
+          },
+          onRedirect: () => {
+            live.failed = true;
+          },
         },
-      },
-    });
+      });
+    } catch (error) {
+      live.failed = true;
+      this.scheduleFinish(live);
+      throw error;
+    }
     const settings = await window.sipDesktop.settings.update({ lastDialed: input.trim() });
     this.patch({ settings });
     this.syncTones();
@@ -333,6 +370,8 @@ export class SipClientManager {
     const uri = UserAgent.makeURI(dialUri(target, live.account.domain) ?? "");
     if (!uri) throw new Error("That transfer target is not a dialable number.");
     await live.session.refer(uri);
+    live.transferred = true;
+    this.records.markTransferred(live.view.id);
   }
 
   async beginAttendedTransfer(callId: string, target: string): Promise<void> {
@@ -350,6 +389,8 @@ export class SipClientManager {
       throw new Error("Answer the consult call before completing the transfer.");
     }
     await live.session.refer(consult.session);
+    live.transferred = true;
+    this.records.markTransferred(live.view.id);
   }
 
   async cancelAttendedTransfer(callId: string): Promise<void> {
@@ -573,9 +614,31 @@ export class SipClientManager {
       ignored: false,
       parentCallId,
     };
-    const live: LiveCall = { view, session, account, answered: false, finished: false };
+    const live: LiveCall = {
+      view,
+      session,
+      account,
+      answered: false,
+      failed: false,
+      transferred: false,
+      finishQueued: false,
+      finished: false,
+    };
     this.calls.set(view.id, live);
     this.emitCalls();
+    this.records.start({
+      localId: view.id,
+      callId: crypto.randomUUID(),
+      extension: account.username,
+      accountId: account.id,
+      direction: direction === "incoming" ? "inbound" : "outbound",
+      remoteNumber: remote.number,
+      remoteDisplayName: remote.displayName,
+      startedAt: new Date(view.startedAt).toISOString(),
+      sipCallId: sipCallIdOf(session),
+      disposition: "ringing",
+      hints: parseInviteHints(headerBag(inviteMessage(session)), { localExtension: account.username }),
+    });
     return live;
   }
 
@@ -583,17 +646,29 @@ export class SipClientManager {
     if (state === SessionState.Established) {
       live.answered = true;
       live.disposition = "answered";
+      const answeredAt = live.view.answeredAt ?? Date.now();
       this.patchCall(live.view.id, {
         phase: live.view.held ? "held" : "connected",
-        answeredAt: live.view.answeredAt ?? Date.now(),
+        answeredAt,
         earlyMedia: false,
       });
+      this.records.markAnswered(live.view.id, new Date(answeredAt).toISOString());
       this.pullRemote(live.session, live.view.id);
       this.startQuality(live);
       void window.sipDesktop.notify.dismiss(live.view.id);
     }
-    if (state === SessionState.Terminated) void this.finishCall(live);
+    if (state === SessionState.Terminated) this.scheduleFinish(live);
     this.syncTones();
+  }
+
+  private scheduleFinish(live: LiveCall): void {
+    if (live.finishQueued) return;
+    live.finishQueued = true;
+    // Two microtasks let a reject/redirect delegate in the same turn set `failed`
+    // before the terminal disposition is chosen.
+    queueMicrotask(() => {
+      queueMicrotask(() => void this.finishCall(live));
+    });
   }
 
   private async finishCall(live: LiveCall): Promise<void> {
@@ -616,6 +691,12 @@ export class SipClientManager {
       endedAt,
       durationSec: answeredAt ? Math.max(0, Math.round((endedAt - answeredAt) / 1000)) : 0,
     };
+    this.records.markEnded(live.view.id, {
+      endedAt: new Date(endedAt).toISOString(),
+      answered: live.answered,
+      transferred: live.transferred,
+      failed: live.failed,
+    });
     this.calls.delete(live.view.id);
     for (const other of this.calls.values()) {
       if (other.view.consultCallId === live.view.id) this.patchCall(other.view.id, { consultCallId: undefined });
@@ -767,6 +848,13 @@ export class SipClientManager {
     return this.accounts.find((account) => account.id === id);
   }
 
+  private noteCallHints(live: LiveCall, message: { headers: Record<string, Array<string | { raw: string }>> }): void {
+    this.records.noteHints(
+      live.view.id,
+      parseInviteHints(headerBag(message), { localExtension: live.account.username }),
+    );
+  }
+
   private patchCall(callId: string, patch: Partial<CallView>): void {
     const live = this.calls.get(callId);
     if (!live) return;
@@ -800,11 +888,31 @@ function webHandler(session?: Session): Web.SessionDescriptionHandler | undefine
   return session?.sessionDescriptionHandler as Web.SessionDescriptionHandler | undefined;
 }
 
-function remoteParty(session: Session): { name: string; number: string } {
+function remoteParty(session: Session): { name: string; number: string; displayName?: string } {
   const identity = session.remoteIdentity;
   const number = decodeURIComponent(identity.uri.user || identity.uri.host || "Unknown");
-  const name = identity.displayName || number;
-  return { name, number };
+  const displayName = identity.displayName?.trim() || undefined;
+  const name = displayName || number;
+  return { name, number, displayName };
+}
+
+function sipCallIdOf(session: Session): string | undefined {
+  if (session instanceof Invitation || session instanceof Inviter) return session.request.callId || undefined;
+  return undefined;
+}
+
+function inviteMessage(session: Session): { headers: Record<string, Array<string | { raw: string }>> } | undefined {
+  if (session instanceof Invitation || session instanceof Inviter) return session.request;
+  return undefined;
+}
+
+function headerBag(message: { headers: Record<string, Array<string | { raw: string }>> } | undefined): HeaderBag {
+  if (!message) return {};
+  const bag: HeaderBag = {};
+  for (const [name, values] of Object.entries(message.headers)) {
+    bag[name] = values.map((value) => (typeof value === "string" ? value : value.raw));
+  }
+  return bag;
 }
 
 function iceServers(account: SipAccount, secret: AccountSecret): RTCIceServer[] {

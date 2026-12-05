@@ -74,11 +74,30 @@ export interface AudioPrefs {
   ringerId: string;
 }
 
+/** Non-secret call records settings. Signing keys stay in the credential store. */
+export interface CallRecordsSettings {
+  apiBaseUrl: string;
+  region: string;
+  accessKeyId: string;
+  hasSecretAccessKey: boolean;
+  hasSessionToken: boolean;
+}
+
+/** `null` clears a saved secret. Omit a secret field to keep the saved value. */
+export interface CallRecordsSettingsPatch {
+  apiBaseUrl?: string;
+  region?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string | null;
+  sessionToken?: string | null;
+}
+
 export interface AppSettings {
   activeAccountId: string | null;
   missedCount: number;
   lastDialed: string;
   audio: AudioPrefs;
+  callRecords: CallRecordsSettings;
 }
 
 export interface SettingsPatch {
@@ -86,6 +105,7 @@ export interface SettingsPatch {
   missedCount?: number;
   lastDialed?: string;
   audio?: AudioPrefs;
+  callRecords?: CallRecordsSettingsPatch;
 }
 
 export interface BridgeStartRequest {
@@ -130,11 +150,22 @@ export interface HistoryAddResult {
 
 export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
 
+export function emptyCallRecordsSettings(): CallRecordsSettings {
+  return {
+    apiBaseUrl: "",
+    region: "",
+    accessKeyId: "",
+    hasSecretAccessKey: false,
+    hasSessionToken: false,
+  };
+}
+
 export function emptySettings(): AppSettings {
   return {
     activeAccountId: null,
     missedCount: 0,
     lastDialed: "",
     audio: { microphoneId: "", speakerId: "", ringerId: "" },
+    callRecords: emptyCallRecordsSettings(),
   };
 }
