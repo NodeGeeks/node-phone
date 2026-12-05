@@ -1,0 +1,17 @@
+# Local SIP lab for NodePhone. Test only: it does not deploy AWS.
+name: nodephone-lab
+
+services:
+  asterisk:
+    image: andrius/asterisk:20@sha256:5c91b15ce8879103708107d737312d305a06f1557c4a9e637918b75a898b5032
+    container_name: nodephone-lab
+    # Share the host network so 127.0.0.1:5060 is the registrar the softphone dials.
+    network_mode: host
+    # The image command drops to the asterisk user, which cannot bind UDP 5060.
+    command: ["/usr/sbin/asterisk", "-f", "-n", "-T", "-vvv"]
+    volumes:
+      - ./asterisk/modules.conf:/etc/asterisk/modules.conf:ro
+      - ./asterisk/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./asterisk/extensions.conf:/etc/asterisk/extensions.conf:ro
+      - ./asterisk/queues.conf:/etc/asterisk/queues.conf:ro
+      - ./asterisk/rtp.conf:/etc/asterisk/rtp.conf:ro
