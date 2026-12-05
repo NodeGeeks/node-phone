@@ -5,9 +5,11 @@ import {
   buildCreateBody,
   buildPatchBody,
   dispositionForCall,
+  measuredSeconds,
   parseInviteHints,
   type CallRecordDraft,
   type CreateCallBody,
+  type PatchCallBody,
 } from "./call-records";
 
 const STARTED = "2026-12-05T16:00:00.000Z";
@@ -217,4 +219,136 @@ test("reporter skips patches when the remote create is not accepted", async () =
   reporter.markEnded("local-1", { endedAt: ENDED, answered: false, transferred: false, failed: true });
   await reporter.idle();
   assert.equal(patches, 0);
+});
+
+test("queue extension stays separate from the queue name and the agent extension", () => {
+  const both = parseInviteHints(
+    { "X-Queue-Name": "support", "X-Queue-Extension": "8000" },
+    { localExtension: "1001" },
+  );
+  assert.equal(both.queueName, "support");
+  assert.equal(both.queueExtension, "8000");
+  assert.equal(both.metadata?.["X-Queue-Extension"], "8000");
+
+  const extensionOnly = parseInviteHints({ Diversion: "<sip:8000@pbx.example.com>;reason=unconditional" });
+  assert.equal(extensionOnly.queueExtension, "8000");
+  assert.equal(extensionOnly.queueName, undefined);
+
+  const ambiguous = parseInviteHints({ "X-Queue": "8000" });
+  assert.equal(ambiguous.queueExtension, "8000");
+  assert.equal(ambiguous.queueName, undefined);
+
+  const numericName = parseInviteHints({ "X-Queue-Name": "8000" });
+  assert.equal(numericName.queueName, "8000");
+  assert.equal(numericName.queueExtension, undefined);
+
+  const agent = parseInviteHints(
+    { Diversion: "<sip:1001@pbx.example.com>;reason=unconditional" },
+    { localExtension: "1001" },
+  );
+  assert.equal(agent.queueExtension, undefined);
+  assert.equal(agent.queueName, undefined);
+});
+
+test("queue wait comes only from a parseable PBX header", () => {
+  const seconds = parseInviteHints({ "X-Queue-Wait-Time": "45" });
+  assert.equal(seconds.queueWaitSeconds, 45);
+  assert.equal(seconds.metadata?.["X-Queue-Wait-Time"], "45");
+
+  const clock = parseInviteHints({ "X-Queue-Wait": "1:30" });
+  assert.equal(clock.queueWaitSeconds, 90);
+
+  const garbage = parseInviteHints({ "X-Queue-Wait": "awhile" });
+  assert.equal(garbage.queueWaitSeconds, undefined);
+  assert.equal(garbage.metadata?.["X-Queue-Wait"], "awhile");
+
+  const created = buildCreateBody(draft({ hints: seconds }));
+  assert.equal(created?.queueWaitSeconds, 45);
+  assert.equal(created && "holdSeconds" in created, false);
+  assert.equal(created && "durationSeconds" in created, false);
+});
+
+test("measured seconds count only intervals the phone observed", () => {
+  const start = 1_000_000;
+  const twoHolds = measuredSeconds(
+    {
+      startedAtMs: start,
+      answeredAtMs: start + 12_000,
+      holdClosedMs: 2_500,
+      holdStartedAtMs: start + 20_000,
+      muteClosedMs: 1_500,
+      muteStartedAtMs: start + 20_500,
+      earlyMediaAtMs: start + 1_000,
+    },
+    start + 21_500,
+  );
+  assert.equal(twoHolds.holdSeconds, 4);
+  assert.equal(twoHolds.muteSeconds, 2);
+  assert.equal(twoHolds.ringSeconds, 12);
+  assert.equal(twoHolds.talkSeconds, 5);
+  assert.equal(twoHolds.earlyMediaSeconds, 11);
+  assert.equal(twoHolds.queueWaitSeconds, undefined);
+
+  const missed = measuredSeconds(
+    { startedAtMs: start, endedAtMs: start + 5_000, holdClosedMs: 0, muteClosedMs: 0 },
+    start + 5_000,
+  );
+  assert.equal(missed.ringSeconds, 5);
+  assert.equal("talkSeconds" in missed, false);
+  assert.equal("holdSeconds" in missed, false);
+  assert.equal("earlyMediaSeconds" in missed, false);
+
+  const answered = measuredSeconds(
+    {
+      startedAtMs: start,
+      answeredAtMs: start + 8_000,
+      holdClosedMs: 0,
+      muteClosedMs: 0,
+    },
+    start + 8_000,
+  );
+  assert.equal(answered.ringSeconds, 8);
+  assert.equal(answered.talkSeconds, 0);
+  assert.equal("holdSeconds" in answered, false);
+});
+
+test("a metrics patch sends the new integers and never durationSeconds", async () => {
+  const calls: Array<{ method: "POST" | "PATCH"; body: CreateCallBody | PatchCallBody }> = [];
+  const reporter = new CallRecordReporter({
+    create: (body) => {
+      calls.push({ method: "POST", body });
+      return Promise.resolve(true);
+    },
+    patch: (_callId, body) => {
+      calls.push({ method: "PATCH", body });
+      return Promise.resolve(true);
+    },
+  });
+  reporter.start(draft({ hints: { queueExtension: "8000", queueWaitSeconds: 45 } }));
+  await reporter.idle();
+  reporter.noteMetrics("local-1", { ringSeconds: 8, talkSeconds: 0 });
+  await reporter.idle();
+  reporter.noteMetrics("local-1", { holdSeconds: 12, talkSeconds: 20, muteSeconds: 3 });
+  await reporter.idle();
+  reporter.markEnded("local-1", {
+    endedAt: ENDED,
+    answered: true,
+    transferred: false,
+    failed: false,
+    metrics: { holdSeconds: 12, muteSeconds: 3, ringSeconds: 8, talkSeconds: 40, earlyMediaSeconds: 2 },
+  });
+  await reporter.idle();
+
+  assert.equal(calls[0]?.body.extension, "1001");
+  assert.equal(calls[0]?.body.queueExtension, "8000");
+  assert.equal(calls[0]?.body.queueWaitSeconds, 45);
+  assert.equal("queueName" in (calls[0]?.body ?? {}), false);
+  assert.deepEqual(calls[1]?.body, { ringSeconds: 8, talkSeconds: 0 });
+  assert.deepEqual(calls[2]?.body, { holdSeconds: 12, talkSeconds: 20, muteSeconds: 3 });
+  assert.equal(calls[3]?.body.endedAt, ENDED);
+  assert.equal(calls[3]?.body.talkSeconds, 40);
+  assert.equal(calls[3]?.body.earlyMediaSeconds, 2);
+  assert.equal(calls[3]?.body.disposition, "answered");
+  assert.equal("durationSeconds" in (calls[3]?.body ?? {}), false);
+  assert.equal("holdSeconds" in (calls[3]?.body ?? {}), false);
 });

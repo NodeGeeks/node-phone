@@ -11,7 +11,7 @@ import {
   type Session,
   type SessionDescriptionHandler,
 } from "sip.js";
-import { CallRecordReporter, parseInviteHints, type HeaderBag } from "../../shared/call-records";
+import { CallRecordReporter, measuredSeconds, parseInviteHints, type CallTiming, type HeaderBag } from "../../shared/call-records";
 import {
   emptySettings,
   type AccountSecret,
@@ -47,6 +47,11 @@ interface LiveCall {
   finishQueued: boolean;
   qualityTimer?: ReturnType<typeof setInterval>;
   finished: boolean;
+  holdStartedAt?: number;
+  holdClosedMs: number;
+  muteStartedAt?: number;
+  muteClosedMs: number;
+  earlyMediaAt?: number;
 }
 
 export class SipClientManager {
@@ -243,6 +248,7 @@ export class SipClientManager {
             const code = response.message.statusCode ?? 0;
             if (code === 180) this.patchCall(live.view.id, { phase: "ringing" });
             if (code === 183) {
+              this.noteEarlyMedia(live.view.id);
               this.patchCall(live.view.id, { phase: "connecting", earlyMedia: true });
               this.pullRemote(inviter, live.view.id);
             }
@@ -321,6 +327,16 @@ export class SipClientManager {
     handler?.localMediaStream.getAudioTracks().forEach((track) => {
       track.enabled = !muted;
     });
+    if (live) {
+      const at = Date.now();
+      if (muted) {
+        if (live.muteStartedAt === undefined) live.muteStartedAt = at;
+      } else if (live.muteStartedAt !== undefined) {
+        live.muteClosedMs += Math.max(0, at - live.muteStartedAt);
+        live.muteStartedAt = undefined;
+        this.publishMetrics(live, at);
+      }
+    }
     this.patchCall(callId, { muted });
   }
 
@@ -331,7 +347,10 @@ export class SipClientManager {
       sessionDescriptionHandlerModifiers: [Web.holdModifier],
       sessionDescriptionHandlerOptions: mediaOptions(this.audio, true),
     });
+    const at = Date.now();
+    if (live.holdStartedAt === undefined) live.holdStartedAt = at;
     this.patchCall(callId, { held: true, phase: "held" });
+    this.publishMetrics(live, at);
   }
 
   async resume(callId: string): Promise<void> {
@@ -340,7 +359,13 @@ export class SipClientManager {
     await live.session.invite({
       sessionDescriptionHandlerOptions: mediaOptions(this.audio, false),
     });
+    const at = Date.now();
+    if (live.holdStartedAt !== undefined) {
+      live.holdClosedMs += Math.max(0, at - live.holdStartedAt);
+      live.holdStartedAt = undefined;
+    }
     this.patchCall(callId, { held: false, phase: "connected" });
+    this.publishMetrics(live, at);
   }
 
   async sendDtmf(callId: string, tone: string): Promise<void> {
@@ -623,6 +648,8 @@ export class SipClientManager {
       transferred: false,
       finishQueued: false,
       finished: false,
+      holdClosedMs: 0,
+      muteClosedMs: 0,
     };
     this.calls.set(view.id, live);
     this.emitCalls();
@@ -653,6 +680,7 @@ export class SipClientManager {
         earlyMedia: false,
       });
       this.records.markAnswered(live.view.id, new Date(answeredAt).toISOString());
+      this.publishMetrics(live, answeredAt);
       this.pullRemote(live.session, live.view.id);
       this.startQuality(live);
       void window.sipDesktop.notify.dismiss(live.view.id);
@@ -677,6 +705,7 @@ export class SipClientManager {
     if (live.qualityTimer) clearInterval(live.qualityTimer);
     const disposition = live.disposition ?? (live.view.direction === "incoming" ? "missed" : "cancelled");
     const endedAt = Date.now();
+    this.closeIntervals(live, endedAt);
     const answeredAt = live.view.answeredAt;
     const entry: CallLogEntry = {
       id: crypto.randomUUID(),
@@ -696,6 +725,7 @@ export class SipClientManager {
       answered: live.answered,
       transferred: live.transferred,
       failed: live.failed,
+      metrics: measuredSeconds(this.callTiming(live, endedAt, true), endedAt),
     });
     this.calls.delete(live.view.id);
     for (const other of this.calls.values()) {
@@ -713,6 +743,40 @@ export class SipClientManager {
       this.fail(error, "The call could not be saved to history.");
     }
     await window.sipDesktop.notify.dismiss(live.view.id).catch(() => undefined);
+  }
+
+  private noteEarlyMedia(callId: string): void {
+    const live = this.calls.get(callId);
+    if (!live || live.earlyMediaAt !== undefined) return;
+    live.earlyMediaAt = Date.now();
+  }
+
+  private closeIntervals(live: LiveCall, at: number): void {
+    if (live.holdStartedAt !== undefined) {
+      live.holdClosedMs += Math.max(0, at - live.holdStartedAt);
+      live.holdStartedAt = undefined;
+    }
+    if (live.muteStartedAt !== undefined) {
+      live.muteClosedMs += Math.max(0, at - live.muteStartedAt);
+      live.muteStartedAt = undefined;
+    }
+  }
+
+  private callTiming(live: LiveCall, at: number, ended: boolean): CallTiming {
+    return {
+      startedAtMs: live.view.startedAt,
+      answeredAtMs: live.answered ? live.view.answeredAt : undefined,
+      endedAtMs: ended ? at : undefined,
+      earlyMediaAtMs: live.earlyMediaAt,
+      holdStartedAtMs: live.holdStartedAt,
+      holdClosedMs: live.holdClosedMs,
+      muteStartedAtMs: live.muteStartedAt,
+      muteClosedMs: live.muteClosedMs,
+    };
+  }
+
+  private publishMetrics(live: LiveCall, at: number): void {
+    this.records.noteMetrics(live.view.id, measuredSeconds(this.callTiming(live, at, false), at));
   }
 
   private bindMedia(session: Session, callId: string): void {
@@ -746,7 +810,10 @@ export class SipClientManager {
     const stream = handler.remoteMediaStream;
     if (stream.getAudioTracks().length === 0) return;
     void this.audio.attachRemote(stream);
-    if (provisional) this.patchCall(callId, { earlyMedia: true });
+    if (provisional) {
+      this.noteEarlyMedia(callId);
+      this.patchCall(callId, { earlyMedia: true });
+    }
     this.syncTones();
   }
 

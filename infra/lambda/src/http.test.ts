@@ -279,6 +279,95 @@ test("patch computes talk duration and can clear optional fields", async () => {
   assert.equal("outboundRule" in body, false);
 });
 
+test("queue extension and measured seconds stay separate from the agent extension", async () => {
+  const { handler } = harness();
+  const created = await handler(
+    apiEvent({
+      routeKey: "POST /calls",
+      body: {
+        ...minimal,
+        callId: "queued-1",
+        queueName: "support",
+        queueExtension: "8000",
+        queueWaitSeconds: 45,
+        holdSeconds: 0,
+      },
+    }),
+  );
+  assert.equal(created.statusCode, 201);
+  const createdBody = jsonBody(created);
+  assert.equal(createdBody.extension, "1001");
+  assert.equal(createdBody.queueName, "support");
+  assert.equal(createdBody.queueExtension, "8000");
+  assert.equal(createdBody.queueWaitSeconds, 45);
+  assert.equal(createdBody.holdSeconds, 0);
+  assert.equal("ringSeconds" in createdBody, false);
+  assert.equal("talkSeconds" in createdBody, false);
+
+  const nameOnly = await handler(
+    apiEvent({
+      routeKey: "POST /calls",
+      body: { ...minimal, callId: "name-only", queueName: "billing" },
+    }),
+  );
+  assert.equal("queueExtension" in jsonBody(nameOnly), false);
+
+  const extensionOnly = await handler(
+    apiEvent({
+      routeKey: "POST /calls",
+      body: { ...minimal, callId: "ext-only", queueExtension: "8100" },
+    }),
+  );
+  const extensionBody = jsonBody(extensionOnly);
+  assert.equal(extensionBody.queueExtension, "8100");
+  assert.equal("queueName" in extensionBody, false);
+
+  const patched = await handler(
+    apiEvent({
+      routeKey: "PATCH /calls/{callId}",
+      pathParameters: { callId: "queued-1" },
+      body: {
+        holdSeconds: 12,
+        muteSeconds: 3,
+        ringSeconds: 8,
+        talkSeconds: 20,
+        earlyMediaSeconds: 2,
+      },
+    }),
+  );
+  const patchedBody = jsonBody(patched);
+  assert.equal(patched.statusCode, 200);
+  assert.equal(patchedBody.extension, "1001");
+  assert.equal(patchedBody.queueExtension, "8000");
+  assert.equal(patchedBody.holdSeconds, 12);
+  assert.equal(patchedBody.muteSeconds, 3);
+  assert.equal(patchedBody.ringSeconds, 8);
+  assert.equal(patchedBody.talkSeconds, 20);
+  assert.equal(patchedBody.earlyMediaSeconds, 2);
+  assert.equal(patchedBody.queueWaitSeconds, 45);
+
+  const cleared = await handler(
+    apiEvent({
+      routeKey: "PATCH /calls/{callId}",
+      pathParameters: { callId: "queued-1" },
+      body: { queueExtension: null, holdSeconds: null },
+    }),
+  );
+  const clearedBody = jsonBody(cleared);
+  assert.equal("queueExtension" in clearedBody, false);
+  assert.equal("holdSeconds" in clearedBody, false);
+  assert.equal(clearedBody.queueName, "support");
+
+  const bad = await handler(
+    apiEvent({
+      routeKey: "PATCH /calls/{callId}",
+      pathParameters: { callId: "queued-1" },
+      body: { talkSeconds: 1.5 },
+    }),
+  );
+  assert.equal(bad.statusCode, 400);
+});
+
 test("missed calls use start-to-end duration when never answered", async () => {
   const { handler } = harness();
   const response = await handler(

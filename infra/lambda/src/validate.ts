@@ -33,6 +33,16 @@ const CONTROL = /[\u0000-\u001F\u007F]/;
 const DURATION_MAX = 864000;
 const BODY_MAX = 32768;
 
+/** Optional integer seconds. Omitted means unknown; the API does not invent them. */
+export const MEASURED_SECONDS = [
+  "holdSeconds",
+  "muteSeconds",
+  "ringSeconds",
+  "talkSeconds",
+  "queueWaitSeconds",
+  "earlyMediaSeconds",
+] as const;
+
 const CREATE_FIELDS = [
   "callId",
   "extension",
@@ -40,11 +50,13 @@ const CREATE_FIELDS = [
   "direction",
   "remoteParty",
   "queueName",
+  "queueExtension",
   "outboundRule",
   "startedAt",
   "answeredAt",
   "endedAt",
   "durationSeconds",
+  ...MEASURED_SECONDS,
   "disposition",
   "sipCallId",
   "metadata",
@@ -56,11 +68,13 @@ const PATCH_FIELDS = [
   "direction",
   "remoteParty",
   "queueName",
+  "queueExtension",
   "outboundRule",
   "startedAt",
   "answeredAt",
   "endedAt",
   "durationSeconds",
+  ...MEASURED_SECONDS,
   "disposition",
   "sipCallId",
   "metadata",
@@ -72,11 +86,18 @@ export interface CallPatch {
   direction?: Direction;
   remoteParty?: { number?: string; displayName?: string | null };
   queueName?: string | null;
+  queueExtension?: string | null;
   outboundRule?: { id?: string | null; name?: string | null } | null;
   startedAt?: string;
   answeredAt?: string | null;
   endedAt?: string | null;
   durationSeconds?: number | null;
+  holdSeconds?: number | null;
+  muteSeconds?: number | null;
+  ringSeconds?: number | null;
+  talkSeconds?: number | null;
+  queueWaitSeconds?: number | null;
+  earlyMediaSeconds?: number | null;
   disposition?: Disposition;
   sipCallId?: string | null;
   metadata?: Record<string, string> | null;
@@ -138,12 +159,16 @@ export function parseCreate(body: unknown, now: Date): CallRecord {
 
   if (Object.hasOwn(obj, "account")) record.account = requireIdentifier(obj.account, "account", 128);
   if (Object.hasOwn(obj, "queueName")) record.queueName = requireText(obj.queueName, "queueName", 128);
+  if (Object.hasOwn(obj, "queueExtension")) {
+    record.queueExtension = requireText(obj.queueExtension, "queueExtension", 128);
+  }
   if (Object.hasOwn(obj, "outboundRule")) record.outboundRule = requireOutboundRule(obj.outboundRule);
   if (Object.hasOwn(obj, "answeredAt")) record.answeredAt = normalizeTimestamp(obj.answeredAt, "answeredAt");
   if (Object.hasOwn(obj, "endedAt")) record.endedAt = normalizeTimestamp(obj.endedAt, "endedAt");
   if (Object.hasOwn(obj, "durationSeconds")) {
     record.durationSeconds = requireDuration(obj.durationSeconds, "durationSeconds");
   }
+  readMeasured(obj, record);
   if (Object.hasOwn(obj, "sipCallId")) record.sipCallId = requireSipCallId(obj.sipCallId);
   if (Object.hasOwn(obj, "metadata")) record.metadata = requireMetadata(obj.metadata);
 
@@ -176,6 +201,10 @@ export function parsePatch(body: unknown): CallPatch {
   if (Object.hasOwn(obj, "queueName")) {
     patch.queueName = obj.queueName === null ? null : requireText(obj.queueName, "queueName", 128);
   }
+  if (Object.hasOwn(obj, "queueExtension")) {
+    patch.queueExtension =
+      obj.queueExtension === null ? null : requireText(obj.queueExtension, "queueExtension", 128);
+  }
   if (Object.hasOwn(obj, "outboundRule")) patch.outboundRule = parseOutboundRulePatch(obj.outboundRule);
   if (Object.hasOwn(obj, "startedAt")) patch.startedAt = normalizeTimestamp(obj.startedAt, "startedAt");
   if (Object.hasOwn(obj, "answeredAt")) {
@@ -188,6 +217,7 @@ export function parsePatch(body: unknown): CallPatch {
     patch.durationSeconds =
       obj.durationSeconds === null ? null : requireDuration(obj.durationSeconds, "durationSeconds");
   }
+  readMeasuredPatch(obj, patch);
   if (Object.hasOwn(obj, "disposition")) {
     patch.disposition = requireEnum(obj.disposition, "disposition", DISPOSITIONS);
   }
@@ -231,6 +261,10 @@ export function applyPatch(existing: CallRecord, patch: CallPatch, now: Date): C
     if (patch.queueName === null) delete next.queueName;
     else next.queueName = patch.queueName;
   }
+  if (patch.queueExtension !== undefined) {
+    if (patch.queueExtension === null) delete next.queueExtension;
+    else next.queueExtension = patch.queueExtension;
+  }
   if (patch.outboundRule !== undefined) {
     if (patch.outboundRule === null) {
       delete next.outboundRule;
@@ -271,6 +305,12 @@ export function applyPatch(existing: CallRecord, patch: CallPatch, now: Date): C
 
   const timesTouched =
     patch.startedAt !== undefined || patch.answeredAt !== undefined || patch.endedAt !== undefined;
+  for (const key of MEASURED_SECONDS) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (value === null) delete next[key];
+    else next[key] = value;
+  }
   if (patch.durationSeconds !== undefined) {
     if (patch.durationSeconds === null) delete next.durationSeconds;
     else next.durationSeconds = patch.durationSeconds;
@@ -349,6 +389,7 @@ export function toStoredRecord(record: CallRecord): CallRecord {
   if (record.remoteParty.displayName) stored.remoteParty.displayName = record.remoteParty.displayName;
   if (record.account) stored.account = record.account;
   if (record.queueName) stored.queueName = record.queueName;
+  if (record.queueExtension) stored.queueExtension = record.queueExtension;
   if (record.outboundRule?.id || record.outboundRule?.name) {
     const rule: OutboundRule = {};
     if (record.outboundRule.id) rule.id = record.outboundRule.id;
@@ -358,6 +399,9 @@ export function toStoredRecord(record: CallRecord): CallRecord {
   if (record.answeredAt) stored.answeredAt = record.answeredAt;
   if (record.endedAt) stored.endedAt = record.endedAt;
   if (record.durationSeconds !== undefined) stored.durationSeconds = record.durationSeconds;
+  for (const key of MEASURED_SECONDS) {
+    if (record[key] !== undefined) stored[key] = record[key];
+  }
   if (record.sipCallId) stored.sipCallId = record.sipCallId;
   if (record.metadata && Object.keys(record.metadata).length > 0) {
     stored.metadata = { ...record.metadata };
@@ -604,6 +648,19 @@ function assertTimeline(record: {
     Date.parse(record.endedAt) < Date.parse(record.answeredAt)
   ) {
     throw new HttpError(400, "VALIDATION_ERROR", "endedAt must be at or after answeredAt");
+  }
+}
+
+function readMeasured(obj: Record<string, unknown>, record: CallRecord): void {
+  for (const key of MEASURED_SECONDS) {
+    if (Object.hasOwn(obj, key)) record[key] = requireDuration(obj[key], key);
+  }
+}
+
+function readMeasuredPatch(obj: Record<string, unknown>, patch: CallPatch): void {
+  for (const key of MEASURED_SECONDS) {
+    if (!Object.hasOwn(obj, key)) continue;
+    patch[key] = obj[key] === null ? null : requireDuration(obj[key], key);
   }
 }
 

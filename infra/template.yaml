@@ -3,7 +3,8 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   Call records for node-phone and companion apps. On-demand DynamoDB table
   with point-in-time recovery, and an IAM-authenticated HTTP API (SigV4)
-  to create, update, get, and list records.
+  to create, update, get, and list records. The list index uses the
+  registered SIP user's extension, not the queue.
 
 # Build the TypeScript Lambda before packaging this template:
 #   ./scripts/build-lambda.sh
@@ -59,8 +60,13 @@ Resources:
         - AttributeName: callId
           KeyType: HASH
       GlobalSecondaryIndexes:
-        # List/query by extension and startedAt. callId remains the primary key
-        # for get and update. ISO-8601 timestamps sort lexicographically.
+        # List/query by the registered SIP user's extension and startedAt.
+        # extension is that user, not the queue. queueExtension and queueName
+        # are ordinary attributes. queueExtension is not an index key.
+        # holdSeconds, muteSeconds, ringSeconds, talkSeconds, queueWaitSeconds,
+        # and earlyMediaSeconds are ordinary attributes too. The index
+        # projects every attribute. callId remains the primary key for get
+        # and update. ISO-8601 timestamps sort lexicographically.
         - IndexName: byExtensionAndTime
           KeySchema:
             - AttributeName: extension

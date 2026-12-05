@@ -27,6 +27,7 @@ export interface CreateCallBody {
   direction: CallRecordDirection;
   remoteParty: CallRecordParty;
   queueName?: string;
+  queueExtension?: string;
   outboundRule?: CallRecordRule;
   startedAt: string;
   answeredAt?: string;
@@ -34,6 +35,12 @@ export interface CreateCallBody {
   disposition: CallRecordDisposition;
   sipCallId?: string;
   metadata?: Record<string, string>;
+  holdSeconds?: number;
+  muteSeconds?: number;
+  ringSeconds?: number;
+  talkSeconds?: number;
+  queueWaitSeconds?: number;
+  earlyMediaSeconds?: number;
 }
 
 /** Body of PATCH /calls/{callId}. Omitted fields stay as they are. No `callId`. */
@@ -43,6 +50,7 @@ export interface PatchCallBody {
   direction?: CallRecordDirection;
   remoteParty?: { number?: string; displayName?: string };
   queueName?: string;
+  queueExtension?: string;
   outboundRule?: CallRecordRule;
   startedAt?: string;
   answeredAt?: string;
@@ -50,6 +58,12 @@ export interface PatchCallBody {
   disposition?: CallRecordDisposition;
   sipCallId?: string;
   metadata?: Record<string, string>;
+  holdSeconds?: number;
+  muteSeconds?: number;
+  ringSeconds?: number;
+  talkSeconds?: number;
+  queueWaitSeconds?: number;
+  earlyMediaSeconds?: number;
 }
 
 export type HeaderValue = string | readonly string[];
@@ -57,8 +71,34 @@ export type HeaderBag = Record<string, HeaderValue | undefined>;
 
 export interface InviteHints {
   queueName?: string;
+  queueExtension?: string;
+  queueWaitSeconds?: number;
   outboundRule?: CallRecordRule;
   metadata?: Record<string, string>;
+}
+
+/** Integer seconds the phone measured. Omit a field that was never observed. */
+export interface CallMetrics {
+  holdSeconds?: number;
+  muteSeconds?: number;
+  ringSeconds?: number;
+  talkSeconds?: number;
+  queueWaitSeconds?: number;
+  earlyMediaSeconds?: number;
+}
+
+/** Clock inputs for {@link measuredSeconds}. Times are milliseconds. */
+export interface CallTiming {
+  startedAtMs: number;
+  answeredAtMs?: number;
+  endedAtMs?: number;
+  earlyMediaAtMs?: number;
+  /** Open hold. Closed holds are already in `holdClosedMs`. */
+  holdStartedAtMs?: number;
+  holdClosedMs: number;
+  muteStartedAtMs?: number;
+  muteClosedMs: number;
+  queueWaitSeconds?: number;
 }
 
 export interface CallRecordDraft {
@@ -75,6 +115,7 @@ export interface CallRecordDraft {
   disposition: CallRecordDisposition;
   sipCallId?: string;
   hints: InviteHints;
+  metrics?: CallMetrics;
 }
 
 export interface CallEndFacts {
@@ -82,6 +123,7 @@ export interface CallEndFacts {
   answered: boolean;
   transferred: boolean;
   failed: boolean;
+  metrics?: CallMetrics;
 }
 
 export interface CallRecordSink {
@@ -93,17 +135,54 @@ const CALL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$/;
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 const METADATA_KEY = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-const QUEUE_HEADERS = [
+const QUEUE_NAME_HEADERS = [
   "x-queue-name",
   "x-asterisk-queue-name",
-  "x-asterisk-queue",
   "x-freepbx-queue-name",
-  "x-freepbx-queue",
   "x-pbx-queue-name",
+  "queue-name",
+] as const;
+
+const QUEUE_EXTENSION_HEADERS = [
+  "x-queue-extension",
+  "x-queue-exten",
+  "x-queue-ext",
+  "x-asterisk-queue-extension",
+  "x-asterisk-queue-exten",
+  "x-asterisk-queue-ext",
+  "x-freepbx-queue-extension",
+  "x-freepbx-queue-exten",
+  "x-pbx-queue-extension",
+  "x-pbx-queue-exten",
+] as const;
+
+/** Name or extension, decided by whether the value looks dialable. */
+const QUEUE_EITHER_HEADERS = [
+  "x-asterisk-queue",
+  "x-freepbx-queue",
   "x-pbx-queue",
   "x-queue",
-  "queue-name",
   "queue",
+] as const;
+
+const QUEUE_WAIT_HEADERS = [
+  "x-queue-wait-seconds",
+  "x-queue-wait-time",
+  "x-queue-wait",
+  "x-queue-seconds",
+  "x-asterisk-queue-wait-time",
+  "x-asterisk-queue-wait",
+  "x-freepbx-queue-wait-time",
+  "x-freepbx-queue-wait",
+  "x-queue-hold-time",
+  "x-asterisk-queue-hold-time",
+] as const;
+
+const QUEUE_HEADERS = [
+  ...QUEUE_NAME_HEADERS,
+  ...QUEUE_EXTENSION_HEADERS,
+  ...QUEUE_EITHER_HEADERS,
+  ...QUEUE_WAIT_HEADERS,
 ] as const;
 
 const HONORED = new Set<string>([
@@ -117,19 +196,48 @@ const HONORED = new Set<string>([
 const CANONICAL: Record<string, string> = {
   "x-queue-name": "X-Queue-Name",
   "x-asterisk-queue-name": "X-Asterisk-Queue-Name",
-  "x-asterisk-queue": "X-Asterisk-Queue",
   "x-freepbx-queue-name": "X-FreePBX-Queue-Name",
-  "x-freepbx-queue": "X-FreePBX-Queue",
   "x-pbx-queue-name": "X-PBX-Queue-Name",
+  "queue-name": "Queue-Name",
+  "x-queue-extension": "X-Queue-Extension",
+  "x-queue-exten": "X-Queue-Exten",
+  "x-queue-ext": "X-Queue-Ext",
+  "x-asterisk-queue-extension": "X-Asterisk-Queue-Extension",
+  "x-asterisk-queue-exten": "X-Asterisk-Queue-Exten",
+  "x-asterisk-queue-ext": "X-Asterisk-Queue-Ext",
+  "x-freepbx-queue-extension": "X-FreePBX-Queue-Extension",
+  "x-freepbx-queue-exten": "X-FreePBX-Queue-Exten",
+  "x-pbx-queue-extension": "X-PBX-Queue-Extension",
+  "x-pbx-queue-exten": "X-PBX-Queue-Exten",
+  "x-asterisk-queue": "X-Asterisk-Queue",
+  "x-freepbx-queue": "X-FreePBX-Queue",
   "x-pbx-queue": "X-PBX-Queue",
   "x-queue": "X-Queue",
-  "queue-name": "Queue-Name",
   queue: "Queue",
+  "x-queue-wait-seconds": "X-Queue-Wait-Seconds",
+  "x-queue-wait-time": "X-Queue-Wait-Time",
+  "x-queue-wait": "X-Queue-Wait",
+  "x-queue-seconds": "X-Queue-Seconds",
+  "x-asterisk-queue-wait-time": "X-Asterisk-Queue-Wait-Time",
+  "x-asterisk-queue-wait": "X-Asterisk-Queue-Wait",
+  "x-freepbx-queue-wait-time": "X-FreePBX-Queue-Wait-Time",
+  "x-freepbx-queue-wait": "X-FreePBX-Queue-Wait",
+  "x-queue-hold-time": "X-Queue-Hold-Time",
+  "x-asterisk-queue-hold-time": "X-Asterisk-Queue-Hold-Time",
   "x-outbound-rule": "X-Outbound-Rule",
   "x-outbound-rule-id": "X-Outbound-Rule-Id",
   diversion: "Diversion",
   "history-info": "History-Info",
 };
+
+const METRIC_KEYS = [
+  "holdSeconds",
+  "muteSeconds",
+  "ringSeconds",
+  "talkSeconds",
+  "queueWaitSeconds",
+  "earlyMediaSeconds",
+] as const satisfies readonly (keyof CallMetrics)[];
 
 /**
  * Hold is still an answered call. A transfer wins over answer.
@@ -150,7 +258,8 @@ export function dispositionForCall(input: {
 }
 
 export function parseInviteHints(headers: HeaderBag, options?: { localExtension?: string }): InviteHints {
-  const queue = queueFromHeaders(headers, options?.localExtension);
+  const queue = queueIdentityFromHeaders(headers, options?.localExtension);
+  const queueWaitSeconds = queueWaitFromHeaders(headers);
   const ruleName = cleanText(unquote(firstValue(headers, "x-outbound-rule") ?? ""), 128);
   const ruleId = cleanText(unquote(firstValue(headers, "x-outbound-rule-id") ?? ""), 128);
   const outboundRule: CallRecordRule = {};
@@ -179,7 +288,9 @@ export function parseInviteHints(headers: HeaderBag, options?: { localExtension?
   for (const name of extras) add(name, valuesOf(headers, name));
 
   const hints: InviteHints = {};
-  if (queue) hints.queueName = queue;
+  if (queue.queueName) hints.queueName = queue.queueName;
+  if (queue.queueExtension) hints.queueExtension = queue.queueExtension;
+  if (queueWaitSeconds !== undefined) hints.queueWaitSeconds = queueWaitSeconds;
   if (outboundRule.id || outboundRule.name) hints.outboundRule = outboundRule;
   if (Object.keys(metadata).length > 0) hints.metadata = metadata;
   return hints;
@@ -191,7 +302,11 @@ export function mergeHints(base: InviteHints, extra: InviteHints): InviteHints {
   const name = base.outboundRule?.name ?? extra.outboundRule?.name;
   const hints: InviteHints = {};
   const queueName = base.queueName ?? extra.queueName;
+  const queueExtension = base.queueExtension ?? extra.queueExtension;
+  const queueWaitSeconds = base.queueWaitSeconds ?? extra.queueWaitSeconds;
   if (queueName) hints.queueName = queueName;
+  if (queueExtension) hints.queueExtension = queueExtension;
+  if (queueWaitSeconds !== undefined) hints.queueWaitSeconds = queueWaitSeconds;
   if (id || name) hints.outboundRule = { ...(id ? { id } : {}), ...(name ? { name } : {}) };
   if (Object.keys(metadata).length > 0) hints.metadata = metadata;
   return hints;
@@ -219,6 +334,7 @@ export function buildCreateBody(draft: CallRecordDraft): CreateCallBody | null {
   const account = draft.accountId ? cleanIdentifier(draft.accountId, 128) : undefined;
   if (account && account !== extension) body.account = account;
   if (draft.hints.queueName) body.queueName = draft.hints.queueName;
+  if (draft.hints.queueExtension) body.queueExtension = draft.hints.queueExtension;
   if (draft.hints.outboundRule) body.outboundRule = { ...draft.hints.outboundRule };
   if (draft.answeredAt && isTimestamp(draft.answeredAt)) body.answeredAt = draft.answeredAt;
   if (draft.endedAt && isTimestamp(draft.endedAt)) body.endedAt = draft.endedAt;
@@ -227,6 +343,7 @@ export function buildCreateBody(draft: CallRecordDraft): CreateCallBody | null {
   if (draft.hints.metadata && Object.keys(draft.hints.metadata).length > 0) {
     body.metadata = { ...draft.hints.metadata };
   }
+  assignMetrics(body, draft);
   return body;
 }
 
@@ -237,6 +354,12 @@ export function buildPatchBody(previous: CreateCallBody, next: CreateCallBody): 
   if (next.answeredAt && next.answeredAt !== previous.answeredAt) patch.answeredAt = next.answeredAt;
   if (next.endedAt && next.endedAt !== previous.endedAt) patch.endedAt = next.endedAt;
   if (next.queueName && next.queueName !== previous.queueName) patch.queueName = next.queueName;
+  if (next.queueExtension && next.queueExtension !== previous.queueExtension) {
+    patch.queueExtension = next.queueExtension;
+  }
+  for (const key of METRIC_KEYS) {
+    if (next[key] !== undefined && next[key] !== previous[key]) patch[key] = next[key];
+  }
   if (next.sipCallId && next.sipCallId !== previous.sipCallId) patch.sipCallId = next.sipCallId;
   if (next.account && next.account !== previous.account) patch.account = next.account;
   if (next.extension !== previous.extension) patch.extension = next.extension;
@@ -305,9 +428,16 @@ export class CallRecordReporter {
     this.publish(localId);
   }
 
+  noteMetrics(localId: string, metrics: CallMetrics): void {
+    const draft = this.drafts.get(localId);
+    if (!draft || !applyMetrics(draft, metrics)) return;
+    this.publish(localId);
+  }
+
   markEnded(localId: string, facts: CallEndFacts): void {
     const draft = this.drafts.get(localId);
     if (!draft || draft.endedAt) return;
+    if (facts.metrics) applyMetrics(draft, facts.metrics);
     draft.endedAt = facts.endedAt;
     draft.disposition = dispositionForCall({
       answered: facts.answered,
@@ -348,20 +478,104 @@ export class CallRecordReporter {
   }
 }
 
-function queueFromHeaders(headers: HeaderBag, localExtension: string | undefined): string | undefined {
-  for (const name of QUEUE_HEADERS) {
-    const value = firstValue(headers, name);
-    if (!value) continue;
-    const token = queueToken(value);
+function queueIdentityFromHeaders(
+  headers: HeaderBag,
+  localExtension: string | undefined,
+): { queueName?: string; queueExtension?: string } {
+  let queueName = firstQueueToken(headers, QUEUE_NAME_HEADERS);
+  let queueExtension = firstQueueToken(headers, QUEUE_EXTENSION_HEADERS);
+  for (const name of QUEUE_EITHER_HEADERS) {
+    const token = queueToken(firstValue(headers, name) ?? "");
+    if (!token) continue;
+    if (looksLikeExtension(token)) {
+      if (!queueExtension) queueExtension = token;
+    } else if (!queueName) {
+      queueName = token;
+    }
+  }
+  const diverted = redirectingUser(headers);
+  if (diverted && !sameExtension(diverted, localExtension) && diverted !== queueName) {
+    if (looksLikeExtension(diverted)) {
+      if (!queueExtension) queueExtension = diverted;
+    } else if (!queueName) {
+      queueName = diverted;
+    }
+  }
+  return {
+    ...(queueName ? { queueName } : {}),
+    ...(queueExtension ? { queueExtension } : {}),
+  };
+}
+
+function firstQueueToken(headers: HeaderBag, names: readonly string[]): string | undefined {
+  for (const name of names) {
+    const token = queueToken(firstValue(headers, name) ?? "");
     if (token) return token;
   }
-  const diversion = valuesOf(headers, "diversion").join(", ");
-  const diverted = firstDiversionUser(diversion);
-  if (diverted && !sameExtension(diverted, localExtension)) return cleanText(diverted, 128);
-  const history = valuesOf(headers, "history-info").join(", ");
-  const redirecting = historyRedirectingUser(history);
-  if (redirecting && !sameExtension(redirecting, localExtension)) return cleanText(redirecting, 128);
   return undefined;
+}
+
+function redirectingUser(headers: HeaderBag): string | undefined {
+  const diverted = firstDiversionUser(valuesOf(headers, "diversion").join(", "));
+  if (diverted) return cleanText(diverted, 128);
+  const redirecting = historyRedirectingUser(valuesOf(headers, "history-info").join(", "));
+  return redirecting ? cleanText(redirecting, 128) : undefined;
+}
+
+function looksLikeExtension(value: string): boolean {
+  return /^[+*]?\d[\d*#]*$/.test(value);
+}
+
+function queueWaitFromHeaders(headers: HeaderBag): number | undefined {
+  for (const name of QUEUE_WAIT_HEADERS) {
+    const raw = firstValue(headers, name);
+    if (!raw) continue;
+    const seconds = parseQueueWait(raw);
+    if (seconds !== undefined) return seconds;
+  }
+  return undefined;
+}
+
+/** Whole seconds, a floored decimal, or `m:ss` / `h:mm:ss`. Unparseable stays metadata only. */
+function parseQueueWait(value: string): number | undefined {
+  const token = unquote(value.trim());
+  if (/^\d+(\.\d+)?$/.test(token)) return capSeconds(Math.floor(Number(token)));
+  const clock = /^(?:(\d+):)?([0-5]?\d):([0-5]\d)$/.exec(token);
+  if (!clock) return undefined;
+  const hours = clock[1] ? Number(clock[1]) : 0;
+  return capSeconds(hours * 3600 + Number(clock[2]) * 60 + Number(clock[3]));
+}
+
+/**
+ * Durations the phone can actually time. A field is omitted until that
+ * interval has been observed, including a measured zero.
+ */
+export function measuredSeconds(timing: CallTiming, nowMs: number): CallMetrics {
+  const metrics: CallMetrics = {};
+  const holdMs = closedPlusOpen(timing.holdClosedMs, timing.holdStartedAtMs, nowMs);
+  const muteMs = closedPlusOpen(timing.muteClosedMs, timing.muteStartedAtMs, nowMs);
+  const holdObserved = timing.holdStartedAtMs !== undefined || timing.holdClosedMs > 0;
+  const muteObserved = timing.muteStartedAtMs !== undefined || timing.muteClosedMs > 0;
+  if (holdObserved) metrics.holdSeconds = wholeSeconds(holdMs);
+  if (muteObserved) metrics.muteSeconds = wholeSeconds(muteMs);
+
+  const answered = timing.answeredAtMs;
+  const ended = timing.endedAtMs;
+  if (answered !== undefined && answered >= timing.startedAtMs) {
+    metrics.ringSeconds = wholeSeconds(answered - timing.startedAtMs);
+    const talkEnd = ended ?? nowMs;
+    metrics.talkSeconds = wholeSeconds(Math.max(0, talkEnd - answered - holdMs));
+  } else if (ended !== undefined && ended >= timing.startedAtMs) {
+    metrics.ringSeconds = wholeSeconds(ended - timing.startedAtMs);
+  }
+
+  const early = timing.earlyMediaAtMs;
+  const earlyEnd = answered ?? ended;
+  if (early !== undefined && earlyEnd !== undefined && earlyEnd >= early) {
+    metrics.earlyMediaSeconds = wholeSeconds(earlyEnd - early);
+  }
+  if (timing.queueWaitSeconds !== undefined) metrics.queueWaitSeconds = capSeconds(timing.queueWaitSeconds);
+  return metrics;
 }
 
 function queueToken(value: string): string | undefined {
@@ -522,5 +736,48 @@ function cloneDraft(draft: CallRecordDraft): CallRecordDraft {
       outboundRule: draft.hints.outboundRule ? { ...draft.hints.outboundRule } : undefined,
       metadata: draft.hints.metadata ? { ...draft.hints.metadata } : undefined,
     },
+    metrics: draft.metrics ? { ...draft.metrics } : undefined,
   };
+}
+
+function assignMetrics(body: CreateCallBody, draft: CallRecordDraft): void {
+  const metrics: CallMetrics = { ...draft.metrics };
+  if (metrics.queueWaitSeconds === undefined && draft.hints.queueWaitSeconds !== undefined) {
+    metrics.queueWaitSeconds = draft.hints.queueWaitSeconds;
+  }
+  for (const key of METRIC_KEYS) {
+    const value = metrics[key];
+    if (value !== undefined) body[key] = capSeconds(value);
+  }
+}
+
+function applyMetrics(draft: CallRecordDraft, metrics: CallMetrics): boolean {
+  const next: CallMetrics = { ...draft.metrics };
+  let changed = false;
+  for (const key of METRIC_KEYS) {
+    const value = metrics[key];
+    if (value === undefined || !Number.isInteger(value) || value < 0) continue;
+    const capped = capSeconds(value);
+    if (next[key] === capped) continue;
+    next[key] = capped;
+    changed = true;
+  }
+  if (changed) draft.metrics = next;
+  return changed;
+}
+
+function closedPlusOpen(closedMs: number, openAt: number | undefined, nowMs: number): number {
+  const closed = Number.isFinite(closedMs) && closedMs > 0 ? closedMs : 0;
+  const open = openAt === undefined ? 0 : Math.max(0, nowMs - openAt);
+  return closed + open;
+}
+
+function wholeSeconds(ms: number): number {
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  return capSeconds(Math.floor(ms / 1000));
+}
+
+function capSeconds(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(864000, Math.floor(value));
 }

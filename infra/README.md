@@ -6,14 +6,17 @@ The Electron softphone is not part of this stack. A client that can sign request
 
 ## Queue and outbound rule
 
-The softphone should fill `queueName` and `outboundRule` from the PBX SIP headers on the INVITE, then keep that same call record current with `PATCH` as the call changes state. On an inbound INVITE, read the queue from the headers the PBX attached. Asterisk and FreePBX dialplans commonly copy the queue onto the INVITE as `X-Queue-Name` (or another queue header the dialplan adds before `Queue()`). If that header is absent, the queue extension is often still visible as the redirecting target in `Diversion` (RFC 5806) or `History-Info` (RFC 7044). On an outbound INVITE, read the route the PBX or a policy source selected from the extension headers `X-Outbound-Rule` (rule name) and `X-Outbound-Rule-Id` (rule id). Put the queue in `queueName`, the rule in `outboundRule`, and any other PBX headers in `metadata`. `POST /calls` when the call starts (`disposition` `ringing`), then `PATCH /calls/{callId}` when the call is answered, missed, transferred, or ended so `answeredAt`, `endedAt`, `durationSeconds`, and `disposition` follow the call.
+The softphone should fill the queue fields and `outboundRule` from the PBX SIP headers on the INVITE, then keep that same call record current with `PATCH` as the call changes state. `extension` stays the registered SIP user. `queueName` is the queue's name and `queueExtension` is the queue's own dialable extension; store only the one the PBX supplied, or both when both are known. Asterisk and FreePBX dialplans commonly copy those onto the INVITE as `X-Queue-Name` and `X-Queue-Extension`. If those headers are absent, the redirecting target in `Diversion` (RFC 5806) or `History-Info` (RFC 7044) is still the queue identity: a dialable user is `queueExtension`, and any other user is `queueName`. On an outbound INVITE, read `X-Outbound-Rule` (rule name) and `X-Outbound-Rule-Id` (rule id). Put other PBX headers in `metadata`. `POST /calls` when the call starts (`disposition` `ringing`), then `PATCH /calls/{callId}` when the call is answered, missed, transferred, or ended, and whenever a measured duration changes.
 
 | SIP header | Call record |
 | --- | --- |
-| `X-Queue-Name` | `queueName` |
+| `X-Queue-Name` and other explicit queue-name headers | `queueName` |
+| `X-Queue-Extension`, `X-Queue-Exten`, `X-Queue-Ext`, and the Asterisk or FreePBX queue-extension headers | `queueExtension` |
+| `X-Queue`, `Queue`, and similar headers that do not say name or extension | `queueExtension` when the value is dialable (digits, optional leading `+` or `*`); otherwise `queueName` |
+| `X-Queue-Wait`, `X-Queue-Wait-Time`, `X-Queue-Seconds`, and Asterisk queue hold-time headers | `queueWaitSeconds` when the value is a whole number of seconds or `mm:ss` / `hh:mm:ss`. The raw header stays in `metadata` either way. |
 | `X-Outbound-Rule` | `outboundRule.name` |
 | `X-Outbound-Rule-Id` | `outboundRule.id` |
-| `Diversion`, `History-Info`, and any other PBX headers | `metadata`. If `X-Queue-Name` is absent, a queue name may be taken from the user part of the redirecting URI. |
+| `Diversion`, `History-Info`, and any other PBX headers | `metadata`. A redirecting user fills `queueExtension` or `queueName` only when that field is still empty, using the same dialable-versus-name rule, and never when it is the registered user. |
 
 Suggested updates after the initial `POST`: `answered` with `answeredAt` when the call connects; `missed` with `endedAt` when it ends unanswered; `transferred` on `REFER`; `failed` with `endedAt` on a SIP error or timeout; `endedAt` on `BYE` after an answer (`disposition` stays `answered`). Omit `durationSeconds` on that update and the API sets it.
 
@@ -34,7 +37,7 @@ The table uses on-demand billing (`PAY_PER_REQUEST`) and point-in-time recovery.
 
 **Keys.** `callId` is the primary key, used by get and update. The global secondary index `byExtensionAndTime` uses `extension` as the partition key and `startedAt` as the sort key, so a list is a query for one extension over a time range. Timestamps are stored as UTC ISO-8601 (`2026-12-05T16:00:00.000Z`), which sorts lexicographically. The index projects the whole item. A get by `callId` is strongly consistent. The list uses the index, so a call created a moment ago can be fetched by id before it shows up in a list.
 
-`extension` is the local SIP extension or account you want to query by. Set `account` as well when the SIP account id is different from the extension.
+`extension` is the registered SIP user's extension, the value you query by. It is not the queue. `queueExtension` is the queue's own extension when the PBX supplies it. `queueName` is the queue's name. Other applications should read those three fields separately: a record may have a name and no queue extension, a queue extension and no name, or both. Set `account` as well when the SIP account id is different from `extension`.
 
 ## Build and deploy
 
@@ -129,6 +132,7 @@ Error body:
     "displayName": "Ada Lovelace"
   },
   "queueName": "support",
+  "queueExtension": "8000",
   "outboundRule": {
     "id": "rule-42",
     "name": "US-Local"
@@ -137,10 +141,18 @@ Error body:
   "answeredAt": "2026-12-05T16:00:12.000Z",
   "endedAt": "2026-12-05T16:04:12.000Z",
   "durationSeconds": 240,
+  "holdSeconds": 30,
+  "muteSeconds": 5,
+  "ringSeconds": 12,
+  "talkSeconds": 210,
+  "queueWaitSeconds": 45,
+  "earlyMediaSeconds": 4,
   "disposition": "answered",
   "sipCallId": "abc123@pbx.example.com",
   "metadata": {
     "X-Queue-Name": "support",
+    "X-Queue-Extension": "8000",
+    "X-Queue-Wait-Time": "45",
     "X-Outbound-Rule": "US-Local",
     "X-Outbound-Rule-Id": "rule-42",
     "Diversion": "<sip:support@pbx.example.com>;reason=unconditional"
@@ -174,7 +186,7 @@ Partial update. This sets the answer time and replaces `metadata` entirely; fiel
 }
 ```
 
-`null` clears an optional field (`queueName`, `account`, `outboundRule`, `answeredAt`, `endedAt`, `durationSeconds`, `sipCallId`, `metadata`, `remoteParty.displayName`). Clearing `endedAt` without a new `durationSeconds` also clears `durationSeconds`. `remoteParty.number`, `extension`, `direction`, `disposition`, and `startedAt` cannot be cleared. An `outboundRule` object needs `id` or `name` (or both). Nested `remoteParty` and `outboundRule` patches merge with the stored object. `metadata` is replaced, not merged; `{}` or `null` clears it. Values are strings (PBX headers), at most 32 entries.
+`null` clears an optional field (`queueName`, `queueExtension`, `account`, `outboundRule`, `answeredAt`, `endedAt`, `durationSeconds`, `holdSeconds`, `muteSeconds`, `ringSeconds`, `talkSeconds`, `queueWaitSeconds`, `earlyMediaSeconds`, `sipCallId`, `metadata`, `remoteParty.displayName`). Clearing `endedAt` without a new `durationSeconds` also clears `durationSeconds`. It does not clear the measured fields. `remoteParty.number`, `extension`, `direction`, `disposition`, and `startedAt` cannot be cleared. An `outboundRule` object needs `id` or `name` (or both). Nested `remoteParty` and `outboundRule` patches merge with the stored object. `metadata` is replaced, not merged; `{}` or `null` clears it. Values are strings (PBX headers), at most 32 entries.
 
 List response:
 
@@ -187,7 +199,16 @@ List response:
 
 `nextToken` is omitted on the last page.
 
-Timestamps must include a timezone (`Z` or an offset) and are stored in UTC. `durationSeconds` is talk time (`endedAt - answeredAt`) when the call was answered, otherwise ring time (`endedAt - startedAt`). An explicit `durationSeconds` is stored as sent. Each successful write increments `version`. Two overlapping updates produce `409`; fetch the record and retry. There is no delete route.
+Timestamps must include a timezone (`Z` or an offset) and are stored in UTC. `durationSeconds` is the answer-to-end span when the call was answered, otherwise the start-to-end span, and it includes time on hold. An explicit `durationSeconds` is stored as sent. The API does not derive the measured fields below; omit one to leave it unknown, and send an integer only for a value the client actually observed. `0` is a measured zero, not a stand-in for unknown. Each successful write increments `version`. Two overlapping updates produce `409`; fetch the record and retry. There is no delete route.
+
+| Field | Seconds | Where it comes from |
+| --- | --- | --- |
+| `holdSeconds` | Accumulated hold, including several holds | Client timestamps for hold and resume. An open hold is included when the hold ends or the call ends. |
+| `muteSeconds` | Accumulated mute | Client timestamps for mute and unmute, closed the same way. |
+| `ringSeconds` | Start until answer, or until a miss or failure | Client `startedAt` and `answeredAt`, or `endedAt` when the call never connects. |
+| `talkSeconds` | Answered media time, excluding hold | Client answer, hold, and end timestamps. |
+| `queueWaitSeconds` | Caller wait in the queue before the phone rang the user | A PBX header such as `X-Queue-Wait-Time`. Absent when the PBX did not send one. |
+| `earlyMediaSeconds` | Early media until answer or end | Client, only after early media was actually heard. |
 
 ## Local checks
 
