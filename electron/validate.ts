@@ -1,0 +1,140 @@
+import {
+  DEFAULT_STUN,
+  type AudioPrefs,
+  type CallDisposition,
+  type CallDirection,
+  type CallLogEntry,
+  type Contact,
+  type SettingsPatch,
+  type SipAccountDraft,
+  type SipTransport,
+} from "../shared/types";
+
+const TRANSPORTS: SipTransport[] = ["udp", "tcp", "tls", "ws", "wss"];
+const DIRECTIONS: CallDirection[] = ["incoming", "outgoing"];
+const DISPOSITIONS: CallDisposition[] = ["answered", "missed", "declined", "cancelled"];
+
+export function asAccountDraft(input: unknown): SipAccountDraft {
+  const record = asRecord(input, "account");
+  const transport = asString(record.transport, "transport", 8).toLowerCase();
+  if (!TRANSPORTS.includes(transport as SipTransport)) {
+    throw new Error("Transport must be UDP, TCP, TLS, WS, or WSS.");
+  }
+  const stunServers = asStringList(record.stunServers, "stunServers", 8, 256);
+  const turnUrls = asStringList(record.turnUrls, "turnUrls", 4, 256);
+  const expires = asNumber(record.expires, "expires");
+  if (expires < 60 || expires > 86_400) throw new Error("Registration expiry must be between 60 and 86400 seconds.");
+  return {
+    id: optionalString(record.id, "id", 80),
+    enabled: record.enabled !== false,
+    displayName: asString(record.displayName ?? "", "displayName", 120),
+    username: asString(record.username, "username", 120),
+    authUsername: asString(record.authUsername ?? "", "authUsername", 120),
+    domain: asString(record.domain, "domain", 253),
+    outboundProxy: asString(record.outboundProxy ?? "", "outboundProxy", 253),
+    transport: transport as SipTransport,
+    websocketUrl: asString(record.websocketUrl ?? "", "websocketUrl", 2048),
+    expires,
+    stunServers: stunServers.length > 0 ? stunServers : [DEFAULT_STUN],
+    turnUrls,
+    tlsVerify: record.tlsVerify !== false,
+    password: optionalString(record.password, "password", 256),
+    turnUsername: optionalString(record.turnUsername, "turnUsername", 256),
+    turnCredential: optionalString(record.turnCredential, "turnCredential", 256),
+  };
+}
+
+export function asContact(input: unknown): Contact {
+  const record = asRecord(input, "contact");
+  const id = asString(record.id, "id", 80);
+  const name = asString(record.name, "name", 120);
+  const number = asString(record.number, "number", 128);
+  if (!name.trim() || !number.trim()) throw new Error("A contact needs a name and a number.");
+  return {
+    id,
+    name: name.trim(),
+    number: number.trim(),
+    company: asString(record.company ?? "", "company", 120).trim(),
+  };
+}
+
+export function asCallLog(input: unknown): CallLogEntry {
+  const record = asRecord(input, "call");
+  const direction = asString(record.direction, "direction", 16);
+  const disposition = asString(record.disposition, "disposition", 16);
+  if (!DIRECTIONS.includes(direction as CallDirection)) throw new Error("Invalid call direction.");
+  if (!DISPOSITIONS.includes(disposition as CallDisposition)) throw new Error("Invalid call disposition.");
+  const startedAt = asNumber(record.startedAt, "startedAt");
+  const endedAt = asNumber(record.endedAt, "endedAt");
+  return {
+    id: asString(record.id, "id", 80),
+    direction: direction as CallDirection,
+    disposition: disposition as CallDisposition,
+    remoteNumber: asString(record.remoteNumber, "remoteNumber", 128),
+    remoteName: asString(record.remoteName ?? "", "remoteName", 160),
+    accountId: asString(record.accountId, "accountId", 80),
+    accountLabel: asString(record.accountLabel ?? "", "accountLabel", 160),
+    startedAt,
+    answeredAt: record.answeredAt === undefined ? undefined : asNumber(record.answeredAt, "answeredAt"),
+    endedAt,
+    durationSec: Math.max(0, Math.min(86_400, Math.round(asNumber(record.durationSec ?? 0, "durationSec")))),
+  };
+}
+
+export function asSettingsPatch(input: unknown): SettingsPatch {
+  const record = asRecord(input, "settings");
+  const patch: SettingsPatch = {};
+  if ("activeAccountId" in record) {
+    patch.activeAccountId =
+      record.activeAccountId === null ? null : asString(record.activeAccountId, "activeAccountId", 80);
+  }
+  if ("missedCount" in record) {
+    patch.missedCount = Math.max(0, Math.min(999, Math.round(asNumber(record.missedCount, "missedCount"))));
+  }
+  if ("lastDialed" in record) patch.lastDialed = asString(record.lastDialed ?? "", "lastDialed", 128);
+  if ("audio" in record) patch.audio = asAudio(record.audio);
+  return patch;
+}
+
+export function asId(input: unknown): string {
+  return asString(input, "id", 80);
+}
+
+function asAudio(input: unknown): AudioPrefs {
+  const record = asRecord(input, "audio");
+  return {
+    microphoneId: asString(record.microphoneId ?? "", "microphoneId", 256),
+    speakerId: asString(record.speakerId ?? "", "speakerId", 256),
+    ringerId: asString(record.ringerId ?? "", "ringerId", 256),
+  };
+}
+
+function asRecord(input: unknown, label: string): Record<string, unknown> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error(`Invalid ${label}.`);
+  }
+  return input as Record<string, unknown>;
+}
+
+function asString(input: unknown, label: string, max: number): string {
+  if (typeof input !== "string") throw new Error(`${label} must be text.`);
+  if (input.length > max) throw new Error(`${label} is too long.`);
+  return input;
+}
+
+function optionalString(input: unknown, label: string, max: number): string | undefined {
+  if (input === undefined || input === null || input === "") return undefined;
+  return asString(input, label, max);
+}
+
+function asNumber(input: unknown, label: string): number {
+  if (typeof input !== "number" || !Number.isFinite(input)) throw new Error(`${label} must be a number.`);
+  return input;
+}
+
+function asStringList(input: unknown, label: string, maxItems: number, maxLength: number): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) throw new Error(`${label} must be a list.`);
+  if (input.length > maxItems) throw new Error(`${label} has too many entries.`);
+  return input.map((item, index) => asString(item, `${label}[${index}]`, maxLength).trim()).filter(Boolean);
+}

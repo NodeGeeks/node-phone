@@ -1,0 +1,55 @@
+import type {
+  AccountSecret,
+  AppSettings,
+  BridgeStartRequest,
+  BridgeStartResult,
+  CallLogEntry,
+  Contact,
+  EncryptionStatus,
+  HistoryAddResult,
+  IncomingCallNotice,
+  NotificationActionPayload,
+  SettingsPatch,
+  SipAccount,
+  SipAccountDraft,
+} from "./types";
+
+export interface SipDesktopApi {
+  accounts: {
+    list: () => Promise<SipAccount[]>;
+    save: (draft: SipAccountDraft) => Promise<SipAccount[]>;
+    remove: (id: string) => Promise<SipAccount[]>;
+  };
+  credentials: {
+    get: (accountId: string) => Promise<AccountSecret | null>;
+  };
+  contacts: {
+    list: () => Promise<Contact[]>;
+    save: (contact: Contact) => Promise<Contact[]>;
+    remove: (id: string) => Promise<Contact[]>;
+  };
+  history: {
+    list: () => Promise<CallLogEntry[]>;
+    add: (entry: CallLogEntry) => Promise<HistoryAddResult>;
+    clear: () => Promise<HistoryAddResult>;
+    markSeen: () => Promise<number>;
+  };
+  settings: {
+    get: () => Promise<AppSettings>;
+    update: (patch: SettingsPatch) => Promise<AppSettings>;
+  };
+  bridge: {
+    start: (request: BridgeStartRequest) => Promise<BridgeStartResult>;
+    stop: (accountId: string) => Promise<void>;
+  };
+  notify: {
+    incoming: (notice: IncomingCallNotice) => Promise<void>;
+    dismiss: (callId: string) => Promise<void>;
+  };
+  system: {
+    encryption: () => Promise<EncryptionStatus>;
+    onResume: (listener: () => void) => () => void;
+    onShutdown: (listener: () => void) => () => void;
+    onNotificationAction: (listener: (payload: NotificationActionPayload) => void) => () => void;
+  };
+}

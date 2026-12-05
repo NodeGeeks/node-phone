@@ -1,0 +1,820 @@
+import {
+  Invitation,
+  Inviter,
+  Registerer,
+  RegistererState,
+  SessionState,
+  SIPExtension,
+  UserAgent,
+  UserAgentState,
+  Web,
+  type Session,
+  type SessionDescriptionHandler,
+} from "sip.js";
+import { emptySettings, type AccountSecret, type CallDisposition, type CallLogEntry, type SipAccount } from "../../shared/types";
+import type { CallView, LineState, LineStatus, SoftphoneSnapshot } from "../types/softphone";
+import { AudioManager } from "./AudioManager";
+import { explainSipStatus, isAuthFailure } from "./diagnostics";
+import { preferTelephonyCodecs } from "./sdp";
+import { accountLabel, dialUri, signalingTarget, webSocketUrl } from "./targets";
+
+interface Line {
+  account: SipAccount;
+  userAgent?: UserAgent;
+  registerer?: Registerer;
+  attempt: number;
+  authBlocked: boolean;
+  closing: boolean;
+  retryTimer?: ReturnType<typeof setTimeout>;
+}
+
+interface LiveCall {
+  view: CallView;
+  session: Session;
+  account: SipAccount;
+  disposition?: CallDisposition;
+  answered: boolean;
+  qualityTimer?: ReturnType<typeof setInterval>;
+  finished: boolean;
+}
+
+export class SipClientManager {
+  readonly audio = new AudioManager();
+  private token = 0;
+  private chain: Promise<void> = Promise.resolve();
+  private accounts: SipAccount[] = [];
+  private lines = new Map<string, Line>();
+  private calls = new Map<string, LiveCall>();
+  private listeners = new Set<() => void>();
+  private snapshot: SoftphoneSnapshot = {
+    ready: false,
+    accounts: [],
+    lines: [],
+    calls: [],
+    contacts: [],
+    history: [],
+    settings: emptySettings(),
+    microphones: [],
+    speakers: [],
+    encryption: { available: false, backend: "unknown", fallback: false },
+    error: null,
+  };
+
+  constructor() {
+    this.audio.setDeviceListener(() => {
+      void this.refreshDevices();
+    });
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): SoftphoneSnapshot => this.snapshot;
+
+  claim(): number {
+    const token = ++this.token;
+    this.enqueue(async () => {
+      if (token !== this.token) return;
+      await this.boot(token);
+    });
+    return token;
+  }
+
+  release(token: number): void {
+    if (this.token !== token) return;
+    this.token += 1;
+    this.enqueue(() => this.teardown());
+  }
+
+  dismissError(): void {
+    this.patch({ error: null });
+  }
+
+  showError(message: string): void {
+    this.patch({ error: message });
+  }
+
+  async refreshDevices(): Promise<void> {
+    try {
+      const devices = await this.audio.listDevices();
+      const audio = { ...this.snapshot.settings.audio };
+      if (audio.microphoneId && !devices.microphones.some((device) => device.deviceId === audio.microphoneId)) {
+        audio.microphoneId = "";
+      }
+      if (audio.speakerId && !devices.speakers.some((device) => device.deviceId === audio.speakerId)) {
+        audio.speakerId = "";
+      }
+      if (audio.ringerId && !devices.speakers.some((device) => device.deviceId === audio.ringerId)) {
+        audio.ringerId = "";
+      }
+      const changed =
+        audio.microphoneId !== this.snapshot.settings.audio.microphoneId ||
+        audio.speakerId !== this.snapshot.settings.audio.speakerId ||
+        audio.ringerId !== this.snapshot.settings.audio.ringerId;
+      this.audio.setPrefs(audio);
+      if (changed && this.snapshot.ready) {
+        const settings = await window.sipDesktop.settings.update({ audio });
+        this.patch({ microphones: devices.microphones, speakers: devices.speakers, settings });
+        return;
+      }
+      this.patch({
+        microphones: devices.microphones,
+        speakers: devices.speakers,
+        settings: { ...this.snapshot.settings, audio },
+      });
+    } catch (error) {
+      this.fail(error, "Microphone and speaker list could not be read.");
+    }
+  }
+
+  async enableMicrophoneLabels(): Promise<void> {
+    await this.audio.requestLabels();
+    await this.refreshDevices();
+  }
+
+  async saveAccount(draft: Parameters<typeof window.sipDesktop.accounts.save>[0]): Promise<void> {
+    const previous = new Set(this.accounts.map((account) => account.id));
+    const accounts = await window.sipDesktop.accounts.save(draft);
+    const saved = draft.id
+      ? accounts.find((account) => account.id === draft.id)
+      : accounts.find((account) => !previous.has(account.id));
+    this.accounts = accounts;
+    this.patch({ accounts });
+    if (!saved) return;
+    const line = this.lines.get(saved.id);
+    if (line) line.authBlocked = false;
+    if (saved.enabled) await this.register(saved);
+    else await this.unregister(saved.id);
+  }
+
+  async removeAccount(id: string): Promise<void> {
+    await this.unregister(id);
+    const accounts = await window.sipDesktop.accounts.remove(id);
+    this.accounts = accounts;
+    this.patch({ accounts, lines: this.snapshot.lines.filter((line) => line.accountId !== id) });
+  }
+
+  async retryRegistration(id: string): Promise<void> {
+    const account = this.accounts.find((item) => item.id === id);
+    const line = this.lines.get(id);
+    if (!account) return;
+    if (line) line.authBlocked = false;
+    await this.register(account);
+  }
+
+  async selectAccount(id: string): Promise<void> {
+    const settings = await window.sipDesktop.settings.update({ activeAccountId: id });
+    this.patch({ settings });
+  }
+
+  async updateAudio(audio: SoftphoneSnapshot["settings"]["audio"]): Promise<void> {
+    this.audio.setPrefs(audio);
+    const settings = await window.sipDesktop.settings.update({ audio });
+    this.patch({ settings });
+  }
+
+  async saveContact(contact: SoftphoneSnapshot["contacts"][number]): Promise<void> {
+    const contacts = await window.sipDesktop.contacts.save(contact);
+    this.patch({ contacts });
+  }
+
+  async removeContact(id: string): Promise<void> {
+    const contacts = await window.sipDesktop.contacts.remove(id);
+    this.patch({ contacts });
+  }
+
+  async clearHistory(): Promise<void> {
+    const result = await window.sipDesktop.history.clear();
+    this.patch({
+      history: result.history,
+      settings: { ...this.snapshot.settings, missedCount: result.missedCount },
+    });
+  }
+
+  async markHistorySeen(): Promise<void> {
+    const missedCount = await window.sipDesktop.history.markSeen();
+    this.patch({ settings: { ...this.snapshot.settings, missedCount } });
+  }
+
+  async dial(input: string, options?: { accountId?: string; parentCallId?: string }): Promise<string> {
+    const account = this.accountFor(options?.accountId);
+    if (!account) throw new Error("Choose an account before dialing.");
+    const line = this.lines.get(account.id);
+    if (!line?.userAgent || line.userAgent.state !== UserAgentState.Started) {
+      throw new Error("That account is not connected yet.");
+    }
+    const uriText = dialUri(input, account.domain);
+    const target = uriText ? UserAgent.makeURI(uriText) : undefined;
+    if (!target) throw new Error("Enter a number or SIP URI.");
+    const inviter = new Inviter(line.userAgent, target, {
+      earlyMedia: true,
+      sessionDescriptionHandlerModifiers: [preferTelephonyCodecs],
+      sessionDescriptionHandlerOptions: mediaOptions(this.audio),
+    });
+    const live = this.trackCall(inviter, account, "outgoing", options?.parentCallId);
+    this.bindMedia(inviter, live.view.id);
+    inviter.stateChange.addListener((state) => this.onSessionState(live, state));
+    await inviter.invite({
+      requestDelegate: {
+        onProgress: (response) => {
+          const code = response.message.statusCode ?? 0;
+          if (code === 180) this.patchCall(live.view.id, { phase: "ringing" });
+          if (code === 183) {
+            this.patchCall(live.view.id, { phase: "connecting", earlyMedia: true });
+            this.pullRemote(inviter, live.view.id);
+          }
+          this.syncTones();
+        },
+      },
+    });
+    const settings = await window.sipDesktop.settings.update({ lastDialed: input.trim() });
+    this.patch({ settings });
+    this.syncTones();
+    return live.view.id;
+  }
+
+  async answer(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live || !(live.session instanceof Invitation)) return;
+    for (const other of this.calls.values()) {
+      if (other.view.id !== callId && other.view.phase === "connected" && !other.view.held) {
+        await this.hold(other.view.id);
+      }
+    }
+    this.bindMedia(live.session, callId);
+    await live.session.accept({
+      sessionDescriptionHandlerModifiers: [preferTelephonyCodecs],
+      sessionDescriptionHandlerOptions: mediaOptions(this.audio),
+    });
+    await window.sipDesktop.notify.dismiss(callId);
+  }
+
+  async decline(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live || !(live.session instanceof Invitation)) return;
+    live.disposition = "declined";
+    await live.session.reject({ statusCode: 486, reasonPhrase: "Busy Here" });
+    await window.sipDesktop.notify.dismiss(callId);
+  }
+
+  async ignore(callId: string): Promise<void> {
+    this.patchCall(callId, { ignored: true });
+    this.syncTones();
+    await window.sipDesktop.notify.dismiss(callId);
+  }
+
+  async hangup(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live) return;
+    if (!live.answered) live.disposition = live.view.direction === "incoming" ? "declined" : "cancelled";
+    const session = live.session;
+    if (session.state === SessionState.Established) await session.bye();
+    else if (session instanceof Inviter && session.state !== SessionState.Terminated) await session.cancel();
+    else if (session instanceof Invitation && session.state !== SessionState.Terminated) {
+      await session.reject({ statusCode: 486, reasonPhrase: "Busy Here" });
+    }
+    await window.sipDesktop.notify.dismiss(callId);
+  }
+
+  mute(callId: string, muted: boolean): void {
+    const live = this.calls.get(callId);
+    const handler = webHandler(live?.session);
+    handler?.localMediaStream.getAudioTracks().forEach((track) => {
+      track.enabled = !muted;
+    });
+    this.patchCall(callId, { muted });
+  }
+
+  async hold(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live) return;
+    await live.session.invite({
+      sessionDescriptionHandlerModifiers: [Web.holdModifier],
+      sessionDescriptionHandlerOptions: mediaOptions(this.audio, true),
+    });
+    this.patchCall(callId, { held: true, phase: "held" });
+  }
+
+  async resume(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live) return;
+    await live.session.invite({
+      sessionDescriptionHandlerOptions: mediaOptions(this.audio, false),
+    });
+    this.patchCall(callId, { held: false, phase: "connected" });
+  }
+
+  async sendDtmf(callId: string, tone: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live || live.session.state !== SessionState.Established) return;
+    await this.audio.playDtmf(tone);
+    const handler = webHandler(live.session);
+    const sender = handler?.peerConnection?.getSenders().find((item) => item.track?.kind === "audio");
+    if (sender?.dtmf?.canInsertDTMF) {
+      sender.dtmf.insertDTMF(tone, 160, 70);
+      return;
+    }
+    await live.session.info({
+      requestOptions: {
+        body: {
+          contentDisposition: "render",
+          contentType: "application/dtmf-relay",
+          content: `Signal=${tone}\r\nDuration=160\r\n`,
+        },
+      },
+    });
+  }
+
+  async blindTransfer(callId: string, target: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live) return;
+    const uri = UserAgent.makeURI(dialUri(target, live.account.domain) ?? "");
+    if (!uri) throw new Error("That transfer target is not a dialable number.");
+    await live.session.refer(uri);
+  }
+
+  async beginAttendedTransfer(callId: string, target: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live) return;
+    if (!live.view.held) await this.hold(callId);
+    const consultId = await this.dial(target, { accountId: live.account.id, parentCallId: callId });
+    this.patchCall(callId, { consultCallId: consultId });
+  }
+
+  async completeAttendedTransfer(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    const consult = live?.view.consultCallId ? this.calls.get(live.view.consultCallId) : undefined;
+    if (!live || !consult || consult.session.state !== SessionState.Established) {
+      throw new Error("Answer the consult call before completing the transfer.");
+    }
+    await live.session.refer(consult.session);
+  }
+
+  async cancelAttendedTransfer(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live?.view.consultCallId) return;
+    await this.hangup(live.view.consultCallId);
+    if (live.view.held) await this.resume(callId);
+  }
+
+  async reregisterAll(): Promise<void> {
+    if (!navigator.onLine) return;
+    for (const account of this.accounts.filter((item) => item.enabled)) {
+      const line = this.lines.get(account.id);
+      if (line?.authBlocked) continue;
+      try {
+        if (line?.userAgent?.state === UserAgentState.Started) {
+          await line.userAgent.reconnect();
+          await line.registerer?.register();
+          this.setLine(account.id, "registered", "Registered");
+        } else {
+          await this.register(account);
+        }
+      } catch (error) {
+        this.armRetry(account.id, error instanceof Error ? error.message : "Reconnect failed.");
+      }
+    }
+  }
+
+  markOffline(): void {
+    for (const line of this.lines.values()) {
+      if (line.retryTimer) clearTimeout(line.retryTimer);
+      line.retryTimer = undefined;
+      this.setLine(line.account.id, "unregistered", "Network offline. Registration resumes when the link returns.");
+    }
+  }
+
+  private async boot(token: number): Promise<void> {
+    const [accounts, settings, contacts, history, encryption] = await Promise.all([
+      window.sipDesktop.accounts.list(),
+      window.sipDesktop.settings.get(),
+      window.sipDesktop.contacts.list(),
+      window.sipDesktop.history.list(),
+      window.sipDesktop.system.encryption(),
+    ]);
+    if (token !== this.token) return;
+    this.accounts = accounts;
+    this.audio.setPrefs(settings.audio);
+    this.patch({ ready: true, accounts, settings, contacts, history, encryption });
+    await this.refreshDevices();
+    for (const account of accounts.filter((item) => item.enabled)) {
+      if (token !== this.token) return;
+      await this.register(account);
+    }
+  }
+
+  private async teardown(): Promise<void> {
+    const ids = [...this.lines.keys()];
+    for (const id of ids) await this.unregister(id);
+    this.audio.stopAll();
+    this.calls.clear();
+    this.patch({ ready: false, calls: [], lines: [] });
+  }
+
+  private async register(account: SipAccount): Promise<void> {
+    await this.unregister(account.id);
+    const line = this.ensureLine(account);
+    line.closing = false;
+    if (line.authBlocked || !account.enabled) return;
+    this.setLine(account.id, "registering", "Registering…");
+    try {
+      const secret = await window.sipDesktop.credentials.get(account.id);
+      if (!secret?.sipPassword) {
+        this.setLine(account.id, "unregistered", "No password is stored for this account.");
+        return;
+      }
+      const server = await this.serverFor(account);
+      const uri = UserAgent.makeURI(`sip:${encodeURIComponent(account.username)}@${account.domain}`);
+      if (!uri) throw new Error("The SIP address is not valid.");
+      const userAgent = new UserAgent({
+        uri,
+        authorizationUsername: account.authUsername.trim() || account.username,
+        authorizationPassword: secret.sipPassword,
+        displayName: account.displayName.trim() || account.username,
+        contactName: account.username,
+        forceRport: true,
+        logConfiguration: false,
+        logBuiltinEnabled: false,
+        logLevel: "error",
+        logConnector: (level, _category, _label, content) => {
+          if (level !== "error") return;
+          console.error(
+            content.replace(/authorizationPassword["']?\s*[:=]\s*\S+/gi, "authorizationPassword=[redacted]"),
+          );
+        },
+        userAgentString: "NodePhone/0.1.0",
+        sipExtension100rel: SIPExtension.Supported,
+        sipExtensionReplaces: SIPExtension.Supported,
+        transportOptions: { server, connectionTimeout: 8, traceSip: false },
+        sessionDescriptionHandlerFactoryOptions: {
+          iceGatheringTimeout: 4000,
+          peerConnectionConfiguration: { iceServers: iceServers(account, secret) },
+        },
+        delegate: {
+          onInvite: (invitation) => this.onInvite(account, invitation),
+          onDisconnect: (error) => {
+            if (line.closing || line.authBlocked) return;
+            this.armRetry(account.id, error ? "The signaling connection dropped." : "Disconnected.");
+          },
+        },
+      });
+      const registerer = new Registerer(userAgent, {
+        expires: account.expires,
+        refreshFrequency: 80,
+        logConfiguration: false,
+        registrar: UserAgent.makeURI(`sip:${account.domain}`),
+      });
+      line.userAgent = userAgent;
+      line.registerer = registerer;
+      registerer.stateChange.addListener((state) => {
+        if (line.closing) return;
+        if (state === RegistererState.Registered) {
+          line.attempt = 0;
+          this.setLine(account.id, "registered", `Registered · ${account.transport.toUpperCase()}`);
+        } else if (state === RegistererState.Unregistered && !line.authBlocked && !line.closing) {
+          this.armRetry(account.id, "Registration ended.");
+        }
+      });
+      await userAgent.start();
+      await registerer.register({
+        requestDelegate: {
+          onAccept: () => {
+            line.attempt = 0;
+            this.setLine(account.id, "registered", `Registered · ${account.transport.toUpperCase()}`);
+          },
+          onReject: (response) => {
+            const code = response.message.statusCode ?? 0;
+            const detail = explainSipStatus(code, response.message.reasonPhrase);
+            if (isAuthFailure(code)) {
+              line.authBlocked = true;
+              this.setLine(account.id, "auth-failed", detail);
+              return;
+            }
+            this.armRetry(account.id, detail);
+          },
+        },
+      });
+    } catch (error) {
+      if (line.closing) return;
+      this.armRetry(account.id, error instanceof Error ? error.message : "Registration failed.");
+    }
+  }
+
+  private async unregister(accountId: string): Promise<void> {
+    const line = this.lines.get(accountId);
+    if (!line) {
+      await window.sipDesktop.bridge.stop(accountId).catch(() => undefined);
+      return;
+    }
+    line.closing = true;
+    if (line.retryTimer) clearTimeout(line.retryTimer);
+    const agent = line.userAgent;
+    this.lines.delete(accountId);
+    if (agent && agent.state === UserAgentState.Started) {
+      await Promise.race([
+        agent.stop().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
+    await window.sipDesktop.bridge.stop(accountId).catch(() => undefined);
+    this.setLine(accountId, "unregistered", "Unregistered");
+    this.lines.delete(accountId);
+  }
+
+  private async serverFor(account: SipAccount): Promise<string> {
+    if (account.transport === "ws" || account.transport === "wss") return webSocketUrl(account);
+    const target = signalingTarget(account);
+    const bridge = await window.sipDesktop.bridge.start({
+      accountId: account.id,
+      transport: account.transport,
+      targetHost: target.host,
+      targetPort: target.port,
+      tlsVerify: account.tlsVerify,
+      stunServer: account.stunServers[0],
+    });
+    return bridge.wsUrl;
+  }
+
+  private onInvite(account: SipAccount, invitation: Invitation): void {
+    const live = this.trackCall(invitation, account, "incoming");
+    this.bindMedia(invitation, live.view.id);
+    invitation.stateChange.addListener((state) => this.onSessionState(live, state));
+    void invitation.progress().catch(() => undefined);
+    void window.sipDesktop.notify.incoming({
+      callId: live.view.id,
+      remoteName: live.view.remoteName,
+      remoteNumber: live.view.remoteNumber,
+      accountLabel: live.view.accountLabel,
+    });
+    this.syncTones();
+  }
+
+  private trackCall(
+    session: Session,
+    account: SipAccount,
+    direction: CallView["direction"],
+    parentCallId?: string,
+  ): LiveCall {
+    const remote = remoteParty(session);
+    const view: CallView = {
+      id: session.id,
+      accountId: account.id,
+      accountLabel: accountLabel(account),
+      direction,
+      phase: direction === "incoming" ? "ringing" : "connecting",
+      remoteNumber: remote.number,
+      remoteName: remote.name,
+      startedAt: Date.now(),
+      muted: false,
+      held: false,
+      earlyMedia: false,
+      ignored: false,
+      parentCallId,
+    };
+    const live: LiveCall = { view, session, account, answered: false, finished: false };
+    this.calls.set(view.id, live);
+    this.emitCalls();
+    return live;
+  }
+
+  private onSessionState(live: LiveCall, state: SessionState): void {
+    if (state === SessionState.Established) {
+      live.answered = true;
+      live.disposition = "answered";
+      this.patchCall(live.view.id, {
+        phase: live.view.held ? "held" : "connected",
+        answeredAt: live.view.answeredAt ?? Date.now(),
+        earlyMedia: false,
+      });
+      this.pullRemote(live.session, live.view.id);
+      this.startQuality(live);
+      void window.sipDesktop.notify.dismiss(live.view.id);
+    }
+    if (state === SessionState.Terminated) void this.finishCall(live);
+    this.syncTones();
+  }
+
+  private async finishCall(live: LiveCall): Promise<void> {
+    if (live.finished) return;
+    live.finished = true;
+    if (live.qualityTimer) clearInterval(live.qualityTimer);
+    const disposition = live.disposition ?? (live.view.direction === "incoming" ? "missed" : "cancelled");
+    const endedAt = Date.now();
+    const answeredAt = live.view.answeredAt;
+    const entry: CallLogEntry = {
+      id: crypto.randomUUID(),
+      direction: live.view.direction,
+      disposition,
+      remoteNumber: live.view.remoteNumber,
+      remoteName: live.view.remoteName,
+      accountId: live.account.id,
+      accountLabel: live.view.accountLabel,
+      startedAt: live.view.startedAt,
+      answeredAt,
+      endedAt,
+      durationSec: answeredAt ? Math.max(0, Math.round((endedAt - answeredAt) / 1000)) : 0,
+    };
+    this.calls.delete(live.view.id);
+    for (const other of this.calls.values()) {
+      if (other.view.consultCallId === live.view.id) this.patchCall(other.view.id, { consultCallId: undefined });
+    }
+    this.emitCalls();
+    this.syncTones();
+    try {
+      const result = await window.sipDesktop.history.add(entry);
+      this.patch({
+        history: result.history,
+        settings: { ...this.snapshot.settings, missedCount: result.missedCount },
+      });
+    } catch (error) {
+      this.fail(error, "The call could not be saved to history.");
+    }
+    await window.sipDesktop.notify.dismiss(live.view.id).catch(() => undefined);
+  }
+
+  private bindMedia(session: Session, callId: string): void {
+    const previous = session.delegate;
+    session.delegate = {
+      ...previous,
+      onSessionDescriptionHandler: (handler, provisional) => {
+        previous?.onSessionDescriptionHandler?.(handler, provisional);
+        this.watchHandler(handler, callId, provisional);
+      },
+    };
+    if (session.sessionDescriptionHandler) {
+      this.watchHandler(session.sessionDescriptionHandler, callId, session.state !== SessionState.Established);
+    }
+  }
+
+  private watchHandler(handler: SessionDescriptionHandler, callId: string, provisional: boolean): void {
+    const web = handler as Web.SessionDescriptionHandler;
+    const play = () => this.pullRemoteFrom(web, callId, provisional);
+    play();
+    web.remoteMediaStream.addEventListener("addtrack", play);
+    web.peerConnection?.addEventListener("track", play);
+  }
+
+  private pullRemote(session: Session, callId: string): void {
+    const handler = webHandler(session);
+    if (handler) this.pullRemoteFrom(handler, callId, session.state !== SessionState.Established);
+  }
+
+  private pullRemoteFrom(handler: Web.SessionDescriptionHandler, callId: string, provisional: boolean): void {
+    const stream = handler.remoteMediaStream;
+    if (stream.getAudioTracks().length === 0) return;
+    void this.audio.attachRemote(stream);
+    if (provisional) this.patchCall(callId, { earlyMedia: true });
+    this.syncTones();
+  }
+
+  private startQuality(live: LiveCall): void {
+    if (live.qualityTimer) clearInterval(live.qualityTimer);
+    const sample = () => void this.sampleQuality(live);
+    sample();
+    live.qualityTimer = setInterval(sample, 1000);
+  }
+
+  private async sampleQuality(live: LiveCall): Promise<void> {
+    const peer = webHandler(live.session)?.peerConnection;
+    if (!peer) return;
+    const stats = await peer.getStats();
+    let lost = 0;
+    let received = 0;
+    let jitter = 0;
+    let rtt = 0;
+    stats.forEach((report) => {
+      const stat = report as {
+        type: string;
+        kind?: string;
+        packetsLost?: number;
+        packetsReceived?: number;
+        jitter?: number;
+        state?: string;
+        nominated?: boolean;
+        currentRoundTripTime?: number;
+      };
+      if (stat.type === "inbound-rtp" && stat.kind === "audio") {
+        lost = stat.packetsLost ?? 0;
+        received = stat.packetsReceived ?? 0;
+        jitter = (stat.jitter ?? 0) * 1000;
+      }
+      if (stat.type === "candidate-pair" && stat.state === "succeeded" && stat.nominated) {
+        rtt = (stat.currentRoundTripTime ?? 0) * 1000;
+      }
+    });
+    const total = lost + received;
+    this.patchCall(live.view.id, {
+      quality: {
+        lossPct: total > 0 ? (lost / total) * 100 : 0,
+        jitterMs: jitter,
+        rttMs: rtt,
+      },
+    });
+  }
+
+  private syncTones(): void {
+    const views = [...this.calls.values()].map((call) => call.view);
+    const incoming = views.some((call) => call.direction === "incoming" && call.phase === "ringing" && !call.ignored);
+    const ringback = views.some(
+      (call) => call.direction === "outgoing" && call.phase === "ringing" && !call.earlyMedia,
+    );
+    if (incoming) this.audio.playRingtone();
+    else this.audio.stopRingtone();
+    if (ringback && !incoming) this.audio.playRingback();
+    else this.audio.stopRingback();
+    const hearing = views.some((call) => call.earlyMedia || call.phase === "connected" || call.phase === "held");
+    if (!hearing) this.audio.detachRemote();
+  }
+
+  private armRetry(accountId: string, reason: string): void {
+    const line = this.lines.get(accountId);
+    if (!line || line.authBlocked || line.closing || !line.account.enabled || line.retryTimer) return;
+    line.attempt += 1;
+    const delay = Math.min(60_000, 1000 * 2 ** Math.min(line.attempt, 6)) + Math.floor(Math.random() * 400);
+    this.setLine(accountId, "unregistered", `${reason} Retrying in ${Math.ceil(delay / 1000)}s.`);
+    line.retryTimer = setTimeout(() => {
+      line.retryTimer = undefined;
+      void this.register(line.account);
+    }, delay);
+  }
+
+  private ensureLine(account: SipAccount): Line {
+    const existing = this.lines.get(account.id);
+    if (existing) {
+      existing.account = account;
+      return existing;
+    }
+    const line: Line = { account, attempt: 0, authBlocked: false, closing: false };
+    this.lines.set(account.id, line);
+    return line;
+  }
+
+  private setLine(accountId: string, state: LineState, detail: string): void {
+    const lines = this.lineViews().filter((line) => line.accountId !== accountId);
+    if (this.lines.has(accountId) || state !== "unregistered") lines.push({ accountId, state, detail });
+    else if (state === "unregistered") lines.push({ accountId, state, detail });
+    this.patch({ lines });
+  }
+
+  private lineViews(): LineStatus[] {
+    return this.snapshot.lines;
+  }
+
+  private accountFor(accountId?: string): SipAccount | undefined {
+    const id = accountId || this.snapshot.settings.activeAccountId || this.accounts.find((item) => item.enabled)?.id;
+    return this.accounts.find((account) => account.id === id);
+  }
+
+  private patchCall(callId: string, patch: Partial<CallView>): void {
+    const live = this.calls.get(callId);
+    if (!live) return;
+    live.view = { ...live.view, ...patch };
+    this.emitCalls();
+  }
+
+  private emitCalls(): void {
+    this.patch({ calls: [...this.calls.values()].map((call) => call.view) });
+  }
+
+  private patch(partial: Partial<SoftphoneSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...partial };
+    for (const listener of this.listeners) listener();
+  }
+
+  private fail(error: unknown, fallback: string): void {
+    this.patch({ error: error instanceof Error ? error.message : fallback });
+  }
+
+  private enqueue(task: () => Promise<void>): void {
+    this.chain = this.chain.then(task).catch((error) => this.fail(error, "The phone hit an unexpected error."));
+  }
+}
+
+function mediaOptions(audio: AudioManager, hold = false) {
+  return { constraints: audio.constraints(), iceGatheringTimeout: 4000, hold };
+}
+
+function webHandler(session?: Session): Web.SessionDescriptionHandler | undefined {
+  return session?.sessionDescriptionHandler as Web.SessionDescriptionHandler | undefined;
+}
+
+function remoteParty(session: Session): { name: string; number: string } {
+  const identity = session.remoteIdentity;
+  const number = decodeURIComponent(identity.uri.user || identity.uri.host || "Unknown");
+  const name = identity.displayName || number;
+  return { name, number };
+}
+
+function iceServers(account: SipAccount, secret: AccountSecret): RTCIceServer[] {
+  const servers: RTCIceServer[] = account.stunServers.filter(Boolean).map((urls) => ({ urls }));
+  if (account.turnUrls.length > 0 && secret.turnCredential) {
+    servers.push({
+      urls: account.turnUrls,
+      username: secret.turnUsername,
+      credential: secret.turnCredential,
+    });
+  }
+  return servers;
+}
