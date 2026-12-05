@@ -1,0 +1,4 @@
+node_modules/
+infra/lambda/dist/
+infra/packaged.yaml
+.aws-sam/
