@@ -2,3 +2,10 @@ node_modules/
 infra/lambda/dist/
 infra/packaged.yaml
 .aws-sam/
+out/
+out-test/
+dist/
+*.log
+.DS_Store
+*.tsbuildinfo
+.eslintcache

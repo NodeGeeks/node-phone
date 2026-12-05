@@ -1,0 +1,238 @@
+import { app } from "electron";
+import Store from "electron-store";
+import { randomUUID } from "node:crypto";
+import { takeLeakedSecrets } from "../shared/secrets";
+import {
+  emptySettings,
+  type AppSettings,
+  type CallLogEntry,
+  type Contact,
+  type SettingsPatch,
+  type SipAccount,
+  type SipAccountDraft,
+  type SipTransport,
+} from "../shared/types";
+import { decryptSecret, encryptSecret } from "./credential-vault";
+
+interface StoredAccount {
+  id: string;
+  enabled: boolean;
+  displayName: string;
+  username: string;
+  authUsername: string;
+  domain: string;
+  outboundProxy: string;
+  transport: SipTransport;
+  websocketUrl: string;
+  expires: number;
+  stunServers: string[];
+  turnUrls: string[];
+  tlsVerify: boolean;
+  hasPassword: boolean;
+  hasTurnCredential: boolean;
+}
+
+interface Database {
+  accounts: StoredAccount[];
+  secrets: Record<string, string>;
+  contacts: Contact[];
+  history: CallLogEntry[];
+  settings: AppSettings;
+}
+
+const HISTORY_LIMIT = 500;
+
+export class PhoneStore {
+  private readonly store: Store<Database>;
+
+  constructor() {
+    this.store = new Store<Database>({
+      name: "node-phone",
+      cwd: app.getPath("userData"),
+      defaults: {
+        accounts: [],
+        secrets: {},
+        contacts: [],
+        history: [],
+        settings: emptySettings(),
+      },
+    });
+    this.scrubPlaintextSecrets();
+  }
+
+  listAccounts(): SipAccount[] {
+    const secrets = this.store.get("secrets");
+    return this.store.get("accounts").map((account) => ({
+      ...account,
+      hasPassword: Boolean(secrets[account.id]) && account.hasPassword,
+      hasTurnCredential: Boolean(secrets[account.id]) && account.hasTurnCredential,
+    }));
+  }
+
+  async saveAccount(draft: SipAccountDraft): Promise<SipAccount[]> {
+    const accounts = this.store.get("accounts");
+    const existing = draft.id ? accounts.find((account) => account.id === draft.id) : undefined;
+    if (!draft.username.trim() || !draft.domain.trim()) {
+      throw new Error("Username and SIP domain are required.");
+    }
+    if ((draft.transport === "ws" || draft.transport === "wss") && draft.websocketUrl) {
+      if (!/^wss?:\/\//i.test(draft.websocketUrl)) {
+        throw new Error("WebSocket URL must start with ws:// or wss://.");
+      }
+    }
+    const id = existing?.id ?? randomUUID();
+    const secrets = { ...this.store.get("secrets") };
+    const previous = secrets[id] ? (await decryptSecret(secrets[id])).secret : undefined;
+    if (!previous?.sipPassword && !draft.password) {
+      throw new Error("A SIP password is required.");
+    }
+    const nextSecret = {
+      sipPassword: draft.password ?? previous?.sipPassword ?? "",
+      turnUsername: draft.turnUsername ?? previous?.turnUsername ?? "",
+      turnCredential: draft.turnCredential ?? previous?.turnCredential ?? "",
+    };
+    secrets[id] = await encryptSecret(nextSecret);
+    const stored: StoredAccount = {
+      id,
+      enabled: draft.enabled,
+      displayName: draft.displayName.trim(),
+      username: draft.username.trim(),
+      authUsername: draft.authUsername.trim(),
+      domain: draft.domain.trim(),
+      outboundProxy: draft.outboundProxy.trim(),
+      transport: draft.transport,
+      websocketUrl: draft.websocketUrl.trim(),
+      expires: draft.expires,
+      stunServers: draft.stunServers,
+      turnUrls: draft.turnUrls,
+      tlsVerify: draft.tlsVerify,
+      hasPassword: Boolean(nextSecret.sipPassword),
+      hasTurnCredential: Boolean(nextSecret.turnCredential),
+    };
+    const next = existing
+      ? accounts.map((account) => (account.id === id ? stored : account))
+      : [...accounts, stored];
+    if (next.length > 20) throw new Error("Twenty accounts is the maximum.");
+    this.store.set("secrets", secrets);
+    this.store.set("accounts", next);
+    return this.listAccounts();
+  }
+
+  removeAccount(id: string): SipAccount[] {
+    this.store.set(
+      "accounts",
+      this.store.get("accounts").filter((account) => account.id !== id),
+    );
+    const secrets = { ...this.store.get("secrets") };
+    delete secrets[id];
+    this.store.set("secrets", secrets);
+    const settings = this.store.get("settings");
+    if (settings.activeAccountId === id) {
+      this.store.set("settings", { ...settings, activeAccountId: null });
+    }
+    return this.listAccounts();
+  }
+
+  async getSecret(accountId: string) {
+    const encoded = this.store.get("secrets")[accountId];
+    if (!encoded) return null;
+    const decoded = await decryptSecret(encoded);
+    if (decoded.shouldReEncrypt) {
+      const secrets = { ...this.store.get("secrets") };
+      secrets[accountId] = await encryptSecret(decoded.secret);
+      this.store.set("secrets", secrets);
+    }
+    return decoded.secret;
+  }
+
+  listContacts(): Contact[] {
+    return this.store.get("contacts");
+  }
+
+  saveContact(contact: Contact): Contact[] {
+    const contacts = this.store.get("contacts");
+    const next = contacts.some((item) => item.id === contact.id)
+      ? contacts.map((item) => (item.id === contact.id ? contact : item))
+      : [...contacts, contact];
+    if (next.length > 1000) throw new Error("The contact book is full.");
+    this.store.set("contacts", next);
+    return next;
+  }
+
+  removeContact(id: string): Contact[] {
+    const next = this.store.get("contacts").filter((contact) => contact.id !== id);
+    this.store.set("contacts", next);
+    return next;
+  }
+
+  listHistory(): CallLogEntry[] {
+    return this.store.get("history");
+  }
+
+  addHistory(entry: CallLogEntry): { history: CallLogEntry[]; missedCount: number } {
+    const history = [entry, ...this.store.get("history")].slice(0, HISTORY_LIMIT);
+    this.store.set("history", history);
+    const settings = this.store.get("settings");
+    const missedCount =
+      entry.disposition === "missed" ? Math.min(999, settings.missedCount + 1) : settings.missedCount;
+    this.store.set("settings", { ...settings, missedCount });
+    return { history, missedCount };
+  }
+
+  clearHistory(): { history: CallLogEntry[]; missedCount: number } {
+    this.store.set("history", []);
+    const settings = this.store.get("settings");
+    this.store.set("settings", { ...settings, missedCount: 0 });
+    return { history: [], missedCount: 0 };
+  }
+
+  markHistorySeen(): number {
+    const settings = this.store.get("settings");
+    this.store.set("settings", { ...settings, missedCount: 0 });
+    return 0;
+  }
+
+  getSettings(): AppSettings {
+    return this.store.get("settings");
+  }
+
+  updateSettings(patch: SettingsPatch): AppSettings {
+    const next = { ...this.store.get("settings"), ...patch };
+    if (patch.audio) next.audio = patch.audio;
+    this.store.set("settings", next);
+    return next;
+  }
+
+  private scrubPlaintextSecrets(): void {
+    const raw = this.store.get("accounts") as unknown[];
+    let changed = false;
+    const accounts: StoredAccount[] = [];
+    const leakedById = new Map<string, ReturnType<typeof takeLeakedSecrets>>();
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const leaked = takeLeakedSecrets(item as Record<string, unknown>);
+      if (leaked.sipPassword || leaked.turnCredential || leaked.turnUsername) {
+        leakedById.set(String(leaked.record.id ?? ""), leaked);
+        changed = true;
+      }
+      accounts.push(leaked.record as unknown as StoredAccount);
+    }
+    if (changed) this.store.set("accounts", accounts);
+    if (leakedById.size === 0) return;
+    void this.absorbLeaked(leakedById);
+  }
+
+  private async absorbLeaked(leakedById: Map<string, ReturnType<typeof takeLeakedSecrets>>): Promise<void> {
+    const secrets = { ...this.store.get("secrets") };
+    for (const [id, leaked] of leakedById) {
+      if (!id) continue;
+      const previous = secrets[id] ? (await decryptSecret(secrets[id])).secret : undefined;
+      secrets[id] = await encryptSecret({
+        sipPassword: leaked.sipPassword ?? previous?.sipPassword ?? "",
+        turnUsername: leaked.turnUsername ?? previous?.turnUsername ?? "",
+        turnCredential: leaked.turnCredential ?? previous?.turnCredential ?? "",
+      });
+    }
+    this.store.set("secrets", secrets);
+  }
+}
