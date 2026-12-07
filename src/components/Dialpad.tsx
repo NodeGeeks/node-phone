@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Delete, Phone } from "lucide-react";
+import { RecordingsList } from "./RecordingsList";
 import { useSoftphone } from "../state/SoftphoneContext";
 
 const KEYS = [
@@ -57,7 +58,7 @@ export function Dialpad() {
   };
 
   return (
-    <div className="flex h-full flex-col px-4 pb-3">
+    <div className="flex h-full flex-col overflow-y-auto px-4 pb-3">
       <label className="mt-4 block">
         <span className="sr-only">Number or SIP URI</span>
         <input
@@ -147,6 +148,11 @@ export function Dialpad() {
         </button>
       </div>
       {error ? <p className="mt-3 text-center text-sm text-rose">{error}</p> : null}
+      {snapshot.recordings.length > 0 ? (
+        <div className="mt-auto">
+          <RecordingsList directory={snapshot.recordingsDirectory} files={snapshot.recordings} />
+        </div>
+      ) : null}
     </div>
   );
 }

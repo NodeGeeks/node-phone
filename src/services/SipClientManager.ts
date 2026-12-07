@@ -15,6 +15,7 @@ import {
   type SessionDescriptionHandler,
 } from "sip.js";
 import { CallRecordReporter, measuredSeconds, parseInviteHints, type CallTiming, type HeaderBag } from "../../shared/call-records";
+import type { SavedRecordingFile } from "../../shared/call-recording";
 import { applyMessageWaiting, clearMessageWaiting, parseMessageWaiting } from "../../shared/mwi";
 import {
   emptySettings,
@@ -27,6 +28,7 @@ import {
 } from "../../shared/types";
 import type { CallView, LineState, LineStatus, SoftphoneSnapshot } from "../types/softphone";
 import { AudioManager } from "./AudioManager";
+import { LocalCallRecorder } from "./LocalCallRecorder";
 import { explainSipStatus, isAuthFailure } from "./diagnostics";
 import { preferTelephonyCodecs } from "./sdp";
 import { accountLabel, dialUri, signalingTarget, webSocketUrl } from "./targets";
@@ -62,6 +64,8 @@ interface LiveCall {
 
 export class SipClientManager {
   readonly audio = new AudioManager();
+  private readonly recorder = new LocalCallRecorder();
+  private recordingSave: Promise<void> | null = null;
   private readonly records = new CallRecordReporter({
     create: (body) => window.sipDesktop.callRecords.create(body),
     patch: (callId, body) => window.sipDesktop.callRecords.patch(callId, body),
@@ -84,6 +88,9 @@ export class SipClientManager {
     microphones: [],
     speakers: [],
     encryption: { available: false, backend: "unknown", fallback: false },
+    recording: null,
+    recordings: [],
+    recordingsDirectory: "",
     error: null,
   };
 
@@ -345,6 +352,41 @@ export class SipClientManager {
     await window.sipDesktop.notify.dismiss(callId);
   }
 
+  async startCallRecording(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live || live.view.phase !== "connected") throw new Error("Recording starts after the call connects.");
+    if (this.recorder.activeSession()) throw new Error("A recording is already in progress.");
+    const handler = webHandler(live.session);
+    const remote = liveAudio(handler?.remoteMediaStream);
+    let local = liveAudio(handler?.localMediaStream);
+    let ownedLocal: MediaStream | null = null;
+    if (!local) {
+      try {
+        ownedLocal = await navigator.mediaDevices.getUserMedia(this.audio.constraints());
+        local = liveAudio(ownedLocal);
+      } catch {
+        ownedLocal = null;
+        local = null;
+      }
+    }
+    const session = await this.recorder.start({
+      callId,
+      remoteNumber: live.view.remoteNumber,
+      startedAt: Date.now(),
+      local,
+      remote,
+      ownedLocal,
+    });
+    this.patch({ recording: session });
+  }
+
+  async stopCallRecording(callId: string): Promise<void> {
+    const active = this.recorder.activeSession();
+    if (active && active.callId !== callId) throw new Error("There is no recording to stop.");
+    if (!active && !this.recordingSave) throw new Error("There is no recording to stop.");
+    await this.persistRecording();
+  }
+
   mute(callId: string, muted: boolean): void {
     const live = this.calls.get(callId);
     const handler = webHandler(live?.session);
@@ -477,17 +519,27 @@ export class SipClientManager {
   }
 
   private async boot(token: number): Promise<void> {
-    const [accounts, settings, contacts, history, encryption] = await Promise.all([
+    const [accounts, settings, contacts, history, encryption, listed] = await Promise.all([
       window.sipDesktop.accounts.list(),
       window.sipDesktop.settings.get(),
       window.sipDesktop.contacts.list(),
       window.sipDesktop.history.list(),
       window.sipDesktop.system.encryption(),
+      window.sipDesktop.recordings.list().catch(() => ({ directory: "", files: [] as SavedRecordingFile[] })),
     ]);
     if (token !== this.token) return;
     this.accounts = accounts;
     this.audio.setPrefs(settings.audio);
-    this.patch({ ready: true, accounts, settings, contacts, history, encryption });
+    this.patch({
+      ready: true,
+      accounts,
+      settings,
+      contacts,
+      history,
+      encryption,
+      recordings: listed.files,
+      recordingsDirectory: listed.directory,
+    });
     await this.refreshDevices();
     for (const account of accounts.filter((item) => item.enabled)) {
       if (token !== this.token) return;
@@ -496,6 +548,9 @@ export class SipClientManager {
   }
 
   private async teardown(): Promise<void> {
+    if (this.recorder.activeSession()) {
+      await this.persistRecording().catch((error) => this.fail(error, "The recording could not be saved."));
+    }
     const ids = [...this.lines.keys()];
     for (const id of ids) await this.unregister(id);
     this.audio.stopAll();
@@ -736,6 +791,13 @@ export class SipClientManager {
     if (live.finished) return;
     live.finished = true;
     if (live.qualityTimer) clearInterval(live.qualityTimer);
+    if (this.recorder.activeSession()?.callId === live.view.id) {
+      try {
+        await this.persistRecording();
+      } catch (error) {
+        this.fail(error, "The recording could not be saved.");
+      }
+    }
     const disposition = live.disposition ?? (live.view.direction === "incoming" ? "missed" : "cancelled");
     const endedAt = Date.now();
     this.closeIntervals(live, endedAt);
@@ -776,6 +838,28 @@ export class SipClientManager {
       this.fail(error, "The call could not be saved to history.");
     }
     await window.sipDesktop.notify.dismiss(live.view.id).catch(() => undefined);
+  }
+
+  private persistRecording(): Promise<void> {
+    if (this.recordingSave) return this.recordingSave;
+    const pending = this.writeRecording().finally(() => {
+      if (this.recordingSave === pending) this.recordingSave = null;
+    });
+    this.recordingSave = pending;
+    return pending;
+  }
+
+  private async writeRecording(): Promise<void> {
+    try {
+      const stopped = await this.recorder.stop(Date.now());
+      const bytes = new Uint8Array(await stopped.blob.arrayBuffer());
+      const saved = await window.sipDesktop.recordings.save({ fileName: stopped.recording.fileName, bytes });
+      const recordings = [saved.file, ...this.snapshot.recordings.filter((file) => file.path !== saved.file.path)].slice(0, 50);
+      this.patch({ recording: null, recordings, recordingsDirectory: saved.directory });
+    } catch (error) {
+      this.patch({ recording: this.recorder.activeSession() });
+      throw error;
+    }
   }
 
   private noteEarlyMedia(callId: string): void {
@@ -1040,6 +1124,11 @@ function mediaOptions(audio: AudioManager, hold = false) {
 
 function webHandler(session?: Session): Web.SessionDescriptionHandler | undefined {
   return session?.sessionDescriptionHandler as Web.SessionDescriptionHandler | undefined;
+}
+
+function liveAudio(stream: MediaStream | null | undefined): MediaStream | null {
+  if (!stream) return null;
+  return stream.getAudioTracks().some((track) => track.readyState === "live") ? stream : null;
 }
 
 function remoteParty(session: Session): { name: string; number: string; displayName?: string } {

@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
-import { Grid3x3, Mic, MicOff, Pause, PhoneForwarded, PhoneOff, Play } from "lucide-react";
+import { Circle, Grid3x3, Mic, MicOff, Pause, PhoneForwarded, PhoneOff, Play, Square } from "lucide-react";
+import { captureNotice } from "../../shared/call-recording";
+import { RecordingsList } from "./RecordingsList";
 import { useSoftphone } from "../state/SoftphoneContext";
 import type { CallView } from "../types/softphone";
 
 const TONES = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 
 export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
-  const { phone } = useSoftphone();
+  const { phone, snapshot } = useSoftphone();
   const focused = calls.find((call) => call.phase !== "held") ?? calls[0];
   const [keypad, setKeypad] = useState(false);
   const [transfer, setTransfer] = useState(false);
@@ -15,6 +17,8 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
 
   if (!focused) return null;
   const consult = calls.find((call) => call.id === focused.consultCallId);
+  const recording = snapshot.recording;
+  const showRecord = focused.phase === "connected" || recording !== null;
 
   const run = async (action: () => Promise<void> | void) => {
     setError(null);
@@ -26,7 +30,7 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
   };
 
   return (
-    <div className="flex h-full flex-col px-5 py-6">
+    <div className="flex h-full flex-col overflow-y-auto px-5 py-6">
       <div className="text-center">
         <p className="text-xs tracking-[0.2em] text-amber uppercase">{labelFor(focused)}</p>
         <h2 className="mt-2 text-2xl font-semibold">{focused.remoteName}</h2>
@@ -36,6 +40,12 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
           {focused.answeredAt ? <Timer from={focused.answeredAt} /> : phaseText(focused)}
         </p>
         {focused.earlyMedia ? <p className="mt-2 text-sm text-mint">Early media</p> : null}
+        {recording ? (
+          <p className="mt-2 text-sm text-rose">
+            {captureNotice(recording.capture)}
+            {recording.callId !== focused.id ? <span className="text-mist"> · {recording.remoteNumber}</span> : null}
+          </p>
+        ) : null}
         {focused.quality ? (
           <p className="mt-3 font-mono text-xs text-mist">
             Loss {focused.quality.lossPct.toFixed(1)}% · Jitter {Math.round(focused.quality.jitterMs)} ms · RTT{" "}
@@ -65,6 +75,17 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
           icon={focused.held ? Play : Pause}
           onClick={() => void run(() => (focused.held ? phone.resume(focused.id) : phone.hold(focused.id)))}
         />
+        {showRecord ? (
+          <Tool
+            label={recording ? "Stop recording" : "Record"}
+            icon={recording ? Square : Circle}
+            pressed={recording !== null}
+            tone="rose"
+            onClick={() =>
+              void run(() => (recording ? phone.stopCallRecording(recording.callId) : phone.startCallRecording(focused.id)))
+            }
+          />
+        ) : null}
         <Tool label="Keypad" icon={Grid3x3} pressed={keypad} onClick={() => setKeypad((open) => !open)} />
         <Tool label="Transfer" icon={PhoneForwarded} pressed={transfer} onClick={() => setTransfer((open) => !open)} />
       </div>
@@ -133,6 +154,7 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
       ) : null}
 
       {error ? <p className="mt-3 text-center text-sm text-rose">{error}</p> : null}
+      <RecordingsList directory={snapshot.recordingsDirectory} files={snapshot.recordings} />
 
       <button
         type="button"
@@ -151,17 +173,21 @@ function Tool({
   icon: Icon,
   onClick,
   pressed = false,
+  tone = "amber",
 }: {
   label: string;
   icon: typeof Mic;
   onClick: () => void;
   pressed?: boolean;
+  tone?: "amber" | "rose";
 }) {
+  const pressedClass = tone === "rose" ? "bg-rose text-white" : "bg-amber text-ink";
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex flex-col items-center gap-1 rounded-2xl py-3 text-xs ${pressed ? "bg-amber text-ink" : "bg-panel-2 text-paper"}`}
+      aria-pressed={pressed}
+      className={`flex flex-col items-center gap-1 rounded-2xl py-3 text-center text-xs leading-tight ${pressed ? pressedClass : "bg-panel-2 text-paper"}`}
     >
       <Icon size={18} />
       {label}

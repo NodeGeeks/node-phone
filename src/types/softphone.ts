@@ -1,3 +1,4 @@
+import type { RecordingSession, SavedRecordingFile } from "../../shared/call-recording";
 import type { VoicemailIndicator } from "../../shared/mwi";
 import type {
   AppSettings,
@@ -58,5 +59,8 @@ export interface SoftphoneSnapshot {
   microphones: DeviceOption[];
   speakers: DeviceOption[];
   encryption: EncryptionStatus;
+  recording: RecordingSession | null;
+  recordings: SavedRecordingFile[];
+  recordingsDirectory: string;
   error: string | null;
 }
