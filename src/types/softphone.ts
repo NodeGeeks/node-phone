@@ -1,3 +1,4 @@
+import type { RecordingSession, SavedRecordingFile } from "../../shared/call-recording";
 import type {
   AppSettings,
   CallLogEntry,
@@ -56,5 +57,8 @@ export interface SoftphoneSnapshot {
   microphones: DeviceOption[];
   speakers: DeviceOption[];
   encryption: EncryptionStatus;
+  recording: RecordingSession | null;
+  recordings: SavedRecordingFile[];
+  recordingsDirectory: string;
   error: string | null;
 }
