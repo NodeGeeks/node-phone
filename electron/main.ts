@@ -20,7 +20,7 @@ import { listCallRecordings, parseRecordingSave, recordingsFolder, saveCallRecor
 import { phoneIcon } from "./icon";
 import { PhoneStore } from "./persistence";
 import { SipTransportBridge } from "./sip-transport-bridge";
-import { asAccountDraft, asCallLog, asContact, asId, asSettingsPatch } from "./validate";
+import { asAccountDraft, asCallLog, asContact, asId, asSettingsPatch, asWatchedExtension } from "./validate";
 import { Ipc, IpcEvent } from "../shared/ipc";
 import type { BridgeStartRequest, IncomingCallNotice, SipTransport } from "../shared/types";
 
@@ -210,6 +210,9 @@ function installIpc(): void {
   handle(Ipc.contactsList, () => phone().listContacts());
   handle(Ipc.contactsSave, (payload) => phone().saveContact(asContact(payload)));
   handle(Ipc.contactsRemove, (payload) => phone().removeContact(asId(payload)));
+  handle(Ipc.presenceList, () => phone().listWatchedExtensions());
+  handle(Ipc.presenceSave, (payload) => phone().saveWatchedExtension(asWatchedExtension(payload)));
+  handle(Ipc.presenceRemove, (payload) => phone().removeWatchedExtension(asId(payload)));
   handle(Ipc.historyList, () => phone().listHistory());
   handle(Ipc.historyAdd, (payload) => {
     const result = phone().addHistory(asCallLog(payload));

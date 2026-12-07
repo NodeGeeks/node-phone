@@ -26,6 +26,7 @@ import {
   joinThirdParty,
   usesLocalMix,
 } from "../../shared/conference";
+import { PresenceBook } from "../../shared/presence";
 import {
   emptySettings,
   type AccountSecret,
@@ -40,6 +41,7 @@ import { AudioManager } from "./AudioManager";
 import { ConferenceMixer } from "./ConferenceMixer";
 import { LocalCallRecorder } from "./LocalCallRecorder";
 import { explainSipStatus, isAuthFailure } from "./diagnostics";
+import { PresenceWatch } from "./presence-watch";
 import { preferTelephonyCodecs } from "./sdp";
 import { accountLabel, dialUri, signalingTarget, webSocketUrl } from "./targets";
 
@@ -87,11 +89,20 @@ export class SipClientManager {
   private lines = new Map<string, Line>();
   private calls = new Map<string, LiveCall>();
   private listeners = new Set<() => void>();
+  private readonly presenceBook = new PresenceBook();
+  private readonly presenceOpen = new Set<string>();
+  private readonly presenceWatch = new PresenceWatch((extensionId, contentType, body) => {
+    const entry = this.presenceBook.list().find((item) => item.id === extensionId);
+    if (!entry || !this.presenceOpen.has(entry.accountId)) return;
+    this.presenceBook.applyNotify(extensionId, contentType, body);
+    this.publishExtensions();
+  });
   private snapshot: SoftphoneSnapshot = {
     ready: false,
     accounts: [],
     lines: [],
     voicemail: [],
+    extensions: [],
     calls: [],
     contacts: [],
     history: [],
@@ -197,8 +208,35 @@ export class SipClientManager {
   async removeAccount(id: string): Promise<void> {
     await this.unregister(id);
     const accounts = await window.sipDesktop.accounts.remove(id);
+    const watched = await window.sipDesktop.presence.list();
     this.accounts = accounts;
-    this.patch({ accounts, lines: this.snapshot.lines.filter((line) => line.accountId !== id) });
+    this.presenceBook.replaceWatched(watched);
+    this.patch({
+      accounts,
+      lines: this.snapshot.lines.filter((line) => line.accountId !== id),
+      extensions: this.presenceBook.list(),
+    });
+  }
+
+  async watchExtension(extension: string, label = ""): Promise<void> {
+    const account = this.accountFor();
+    if (!account) throw new Error("Choose an account before watching an extension.");
+    const watched = await window.sipDesktop.presence.save({
+      id: crypto.randomUUID(),
+      accountId: account.id,
+      extension,
+      label,
+    });
+    this.presenceBook.replaceWatched(watched);
+    this.publishExtensions();
+    if (this.presenceOpen.has(account.id)) this.onRegistered(account.id);
+  }
+
+  async unwatchExtension(id: string): Promise<void> {
+    const watched = await window.sipDesktop.presence.remove(id);
+    await this.presenceWatch.drop([id]);
+    this.presenceBook.replaceWatched(watched);
+    this.publishExtensions();
   }
 
   async retryRegistration(id: string): Promise<void> {
@@ -542,12 +580,17 @@ export class SipClientManager {
       try {
         if (line?.userAgent?.state === UserAgentState.Started) {
           await line.userAgent.reconnect();
-          await line.registerer?.register();
+          await line.registerer?.register({
+            requestDelegate: {
+              onAccept: () => this.onRegistered(account.id),
+            },
+          });
           this.markRegistered(line, true);
         } else {
           await this.register(account);
         }
       } catch (error) {
+        void this.releasePresence(account.id);
         this.armRetry(account.id, error instanceof Error ? error.message : "Reconnect failed.");
       }
     }
@@ -558,6 +601,7 @@ export class SipClientManager {
       if (line.retryTimer) clearTimeout(line.retryTimer);
       line.retryTimer = undefined;
       this.setLine(line.account.id, "unregistered", "Network offline. Registration resumes when the link returns.");
+      void this.releasePresence(line.account.id);
     }
   }
 
@@ -727,16 +771,18 @@ export class SipClientManager {
   }
 
   private async boot(token: number): Promise<void> {
-    const [accounts, settings, contacts, history, encryption, listed] = await Promise.all([
+    const [accounts, settings, contacts, history, encryption, listed, watched] = await Promise.all([
       window.sipDesktop.accounts.list(),
       window.sipDesktop.settings.get(),
       window.sipDesktop.contacts.list(),
       window.sipDesktop.history.list(),
       window.sipDesktop.system.encryption(),
       window.sipDesktop.recordings.list().catch(() => ({ directory: "", files: [] as SavedRecordingFile[] })),
+      window.sipDesktop.presence.list(),
     ]);
     if (token !== this.token) return;
     this.accounts = accounts;
+    this.presenceBook.replaceWatched(watched);
     this.audio.setPrefs(settings.audio);
     this.patch({
       ready: true,
@@ -747,6 +793,7 @@ export class SipClientManager {
       encryption,
       recordings: listed.files,
       recordingsDirectory: listed.directory,
+      extensions: this.presenceBook.list(),
     });
     await this.refreshDevices();
     for (const account of accounts.filter((item) => item.enabled)) {
@@ -811,6 +858,7 @@ export class SipClientManager {
           onNotify: (notification) => this.onMessageWaiting(account.id, notification),
           onDisconnect: (error) => {
             if (line.closing || line.authBlocked) return;
+            void this.releasePresence(account.id);
             this.armRetry(account.id, error ? "The signaling connection dropped." : "Disconnected.");
           },
         },
@@ -828,6 +876,7 @@ export class SipClientManager {
         if (state === RegistererState.Registered) {
           this.markRegistered(line);
         } else if (state === RegistererState.Unregistered && !line.authBlocked && !line.closing) {
+          void this.releasePresence(account.id);
           this.armRetry(account.id, "Registration ended.");
         }
       });
@@ -841,6 +890,7 @@ export class SipClientManager {
           onReject: (response) => {
             const code = response.message.statusCode ?? 0;
             const detail = explainSipStatus(code, response.message.reasonPhrase);
+            void this.releasePresence(account.id);
             if (isAuthFailure(code)) {
               line.authBlocked = true;
               this.setLine(account.id, "auth-failed", detail);
@@ -852,6 +902,7 @@ export class SipClientManager {
       });
     } catch (error) {
       if (line.closing) return;
+      void this.releasePresence(account.id);
       this.armRetry(account.id, error instanceof Error ? error.message : "Registration failed.");
     }
   }
@@ -859,12 +910,14 @@ export class SipClientManager {
   private async unregister(accountId: string): Promise<void> {
     const line = this.lines.get(accountId);
     if (!line) {
+      await this.releasePresence(accountId);
       await window.sipDesktop.bridge.stop(accountId).catch(() => undefined);
       this.patch({ voicemail: clearMessageWaiting(this.snapshot.voicemail, accountId) });
       return;
     }
     line.closing = true;
     if (line.retryTimer) clearTimeout(line.retryTimer);
+    await this.releasePresence(accountId);
     const subscriber = line.subscriber;
     line.subscriber = undefined;
     if (subscriber) {
@@ -1239,6 +1292,37 @@ export class SipClientManager {
     return line;
   }
 
+  private onRegistered(accountId: string): void {
+    const line = this.lines.get(accountId);
+    const userAgent = line?.userAgent;
+    if (!line || !userAgent || line.closing || userAgent.state !== UserAgentState.Started) return;
+    this.presenceOpen.add(accountId);
+    this.presenceWatch.arm(
+      userAgent,
+      this.presenceBook
+        .list()
+        .filter((item) => item.accountId === accountId)
+        .map((item) => ({ id: item.id, extension: item.extension, domain: line.account.domain })),
+    );
+  }
+
+  private releasePresence(accountId: string): Promise<void> {
+    this.presenceOpen.delete(accountId);
+    const ids = this.presenceBook
+      .list()
+      .filter((item) => item.accountId === accountId)
+      .map((item) => item.id);
+    return this.presenceWatch.drop(ids).then(() => {
+      if (this.presenceOpen.has(accountId)) return;
+      this.presenceBook.noteUnregistered(accountId);
+      this.publishExtensions();
+    });
+  }
+
+  private publishExtensions(): void {
+    this.patch({ extensions: this.presenceBook.list() });
+  }
+
   private setLine(accountId: string, state: LineState, detail: string): void {
     const lines = this.lineViews().filter((line) => line.accountId !== accountId);
     if (this.lines.has(accountId) || state !== "unregistered") lines.push({ accountId, state, detail });
@@ -1253,6 +1337,7 @@ export class SipClientManager {
     line.attempt = 0;
     this.setLine(line.account.id, "registered", `Registered · ${line.account.transport.toUpperCase()}`);
     this.ensureMessageWaiting(line, restartSubscription);
+    this.onRegistered(line.account.id);
   }
 
   private ensureMessageWaiting(line: Line, restart = false): void {

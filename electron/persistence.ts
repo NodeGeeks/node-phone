@@ -1,6 +1,12 @@
 import { app } from "electron";
 import Store from "electron-store";
 import { randomBytes, randomUUID } from "node:crypto";
+import {
+  normalizeWatchedExtension,
+  sameWatchedExtension,
+  WATCHED_EXTENSION_LIMIT,
+  type WatchedExtension,
+} from "../shared/presence";
 import { takeLeakedSecrets } from "../shared/secrets";
 import {
   emptyCallControlSettings,
@@ -50,6 +56,7 @@ interface Database {
   accounts: StoredAccount[];
   secrets: Record<string, string>;
   contacts: Contact[];
+  watchedExtensions: WatchedExtension[];
   history: CallLogEntry[];
   settings: AppSettings;
   callRecordsSecret: string;
@@ -69,6 +76,7 @@ export class PhoneStore {
         accounts: [],
         secrets: {},
         contacts: [],
+        watchedExtensions: [],
         history: [],
         settings: emptySettings(),
         callRecordsSecret: "",
@@ -146,6 +154,10 @@ export class PhoneStore {
     const secrets = { ...this.store.get("secrets") };
     delete secrets[id];
     this.store.set("secrets", secrets);
+    this.store.set(
+      "watchedExtensions",
+      this.listWatchedExtensions().filter((item) => item.accountId !== id),
+    );
     const settings = this.store.get("settings");
     if (settings.activeAccountId === id) {
       this.store.set("settings", { ...settings, activeAccountId: null });
@@ -182,6 +194,46 @@ export class PhoneStore {
   removeContact(id: string): Contact[] {
     const next = this.store.get("contacts").filter((contact) => contact.id !== id);
     this.store.set("contacts", next);
+    return next;
+  }
+
+  listWatchedExtensions(): WatchedExtension[] {
+    const raw = this.store.get("watchedExtensions");
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(isWatchedExtension);
+  }
+
+  saveWatchedExtension(entry: WatchedExtension): WatchedExtension[] {
+    const extension = normalizeWatchedExtension(entry.extension);
+    if (!entry.id.trim() || !entry.accountId.trim()) throw new Error("Invalid extension.");
+    if (!extension) throw new Error("Enter an extension or SIP URI.");
+    if (!this.store.get("accounts").some((account) => account.id === entry.accountId)) {
+      throw new Error("That account is not on this phone.");
+    }
+    const label = entry.label.trim();
+    if (label.length > 80) throw new Error("Label is too long.");
+    const current = this.listWatchedExtensions();
+    const duplicate = current.some(
+      (item) =>
+        item.id !== entry.id &&
+        item.accountId === entry.accountId &&
+        sameWatchedExtension(item.extension, extension),
+    );
+    if (duplicate) throw new Error("That extension is already watched.");
+    const stored: WatchedExtension = { id: entry.id.trim(), accountId: entry.accountId.trim(), extension, label };
+    const next = current.some((item) => item.id === stored.id)
+      ? current.map((item) => (item.id === stored.id ? stored : item))
+      : [...current, stored];
+    if (next.length > WATCHED_EXTENSION_LIMIT) {
+      throw new Error("Sixty-four watched extensions is the maximum.");
+    }
+    this.store.set("watchedExtensions", next);
+    return next;
+  }
+
+  removeWatchedExtension(id: string): WatchedExtension[] {
+    const next = this.listWatchedExtensions().filter((item) => item.id !== id);
+    this.store.set("watchedExtensions", next);
     return next;
   }
 
@@ -351,6 +403,14 @@ export class PhoneStore {
     }
     this.store.set("secrets", secrets);
   }
+}
+
+function isWatchedExtension(value: unknown): value is WatchedExtension {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== "string" || typeof record.accountId !== "string") return false;
+  if (typeof record.extension !== "string" || typeof record.label !== "string") return false;
+  return Boolean(normalizeWatchedExtension(record.extension));
 }
 
 function publicCallControl(value: Partial<CallControlSettings> | undefined): CallControlSettings {

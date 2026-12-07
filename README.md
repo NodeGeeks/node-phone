@@ -9,7 +9,7 @@ A desktop SIP softphone for RFC 3261 servers, IP-PBXs, and SIP trunks. It regist
 - [sip.js](https://github.com/onsip/SIP.js) for SIP over WebSocket
 - A local UDP, TCP, and TLS bridge in `electron/sip-transport-bridge.ts` for registrars that are not WebSocket servers
 - Electron `safeStorage` for SIP and TURN passwords
-- `electron-store` for accounts (without passwords), contacts, call history, and audio preferences
+- `electron-store` for accounts (without passwords), contacts, watched extensions, call history, and audio preferences
 
 The renderer is isolated: `contextIsolation` is on, `nodeIntegration` is off, and the preload script exposes `window.sipDesktop`.
 
@@ -53,6 +53,14 @@ Offered audio codecs are ordered Opus, PCMU, PCMA, G.722, then `telephone-event`
 ## Voicemail
 
 After an account registers, NodePhone subscribes to the SIP `message-summary` event and also accepts an unsolicited message-waiting `NOTIFY`. A `Voice-Message` count, in the NOTIFY body or on the message itself, lights an indicator under the window header for that account. The indicator shows the new and old counts when the header includes them. Call on that indicator, and Voicemail on the dial pad, dial the account's voicemail number. With the number left blank, the indicator still shows and nothing is dialed. The indicator clears when a later `NOTIFY` reports zero new messages or `Messages-Waiting: no`, and when the account unregisters.
+
+## Extension presence
+
+The Phone tab has an Extensions list under the account header. Add the extensions to watch; they are stored on this computer for the account selected in the header. While that account is registered, NodePhone sends `SUBSCRIBE` for the `dialog` event (`application/dialog-info+xml`). If that subscription is rejected or ends, it subscribes to `presence` (`application/pidf+xml`) instead.
+
+Each row shows Idle, Ringing, On a call, or Unknown. A full dialog document with no active dialog is idle. Dialog `early`, `proceeding`, and `trying` are ringing, and ringing wins when another dialog is already confirmed. Dialog `confirmed` is on a call. PIDF `open` is idle, and `on-the-phone` is on a call. A PIDF `closed` tuple with no activity, and any other body, stays Unknown.
+
+Removing an extension, or the account unregistering, sends `SUBSCRIBE` with `Expires: 0` and clears the lamp. The watch list itself stays until you remove the extension. Deleting the account removes its watched extensions. Unit tests classify typical NOTIFY bodies and clear lamps on unregister. A live PBX still has to accept the subscription.
 
 ## Call records
 
@@ -116,6 +124,7 @@ Unit tests cover SIP header rewriting, TCP framing, codec ordering, secret strip
 - hold, transfer, or DTMF against a PBX
 - a three-way mix, with the original party staying on the call and hearing the third party
 - a message-waiting `NOTIFY` from a voicemail server
+- busy-lamp `SUBSCRIBE` against a PBX that implements `dialog` or `presence`
 - certificate validation against a provider's TLS trunk
 
 Those need a SIP server. Point an account at one and confirm the registration lamp and a test call. A local registrar for that check is in [`lab/README.md`](lab/README.md).
