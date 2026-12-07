@@ -1,3 +1,4 @@
+import type { VoicemailIndicator } from "../../shared/mwi";
 import type {
   AppSettings,
   CallLogEntry,
@@ -49,6 +50,7 @@ export interface SoftphoneSnapshot {
   ready: boolean;
   accounts: SipAccount[];
   lines: LineStatus[];
+  voicemail: VoicemailIndicator[];
   calls: CallView[];
   contacts: Contact[];
   history: CallLogEntry[];

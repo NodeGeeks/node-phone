@@ -1,5 +1,6 @@
 import {
   DEFAULT_STUN,
+  DEFAULT_VOICEMAIL_NUMBER,
   type AudioPrefs,
   type CallDisposition,
   type CallDirection,
@@ -40,6 +41,7 @@ export function asAccountDraft(input: unknown): SipAccountDraft {
     stunServers: stunServers.length > 0 ? stunServers : [DEFAULT_STUN],
     turnUrls,
     tlsVerify: record.tlsVerify !== false,
+    voicemailNumber: asVoicemailNumber(record.voicemailNumber),
     password: optionalString(record.password, "password", 256),
     turnUsername: optionalString(record.turnUsername, "turnUsername", 256),
     turnCredential: optionalString(record.turnCredential, "turnCredential", 256),
@@ -154,6 +156,16 @@ function asRecord(input: unknown, label: string): Record<string, unknown> {
     throw new Error(`Invalid ${label}.`);
   }
   return input as Record<string, unknown>;
+}
+
+function asVoicemailNumber(input: unknown): string {
+  if (input === undefined || input === null) return DEFAULT_VOICEMAIL_NUMBER;
+  const value = asString(input, "voicemailNumber", 64).trim();
+  if (!value) return "";
+  if (!/^[A-Za-z0-9+*#._~-]+$/.test(value)) {
+    throw new Error("Voicemail number can only contain letters, digits, *, #, +, and .");
+  }
+  return value;
 }
 
 function asString(input: unknown, label: string, max: number): string {

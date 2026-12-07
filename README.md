@@ -31,7 +31,7 @@ On Linux, `dev` and `preview` start a session bus when `DBUS_SESSION_BUS_ADDRESS
 
 ## Accounts
 
-Each account has a display name, SIP username, optional authorization ID, domain, optional outbound proxy, transport, expiry, STUN servers, and optional TURN servers.
+Each account has a display name, SIP username, optional authorization ID, domain, optional outbound proxy, transport, expiry, STUN servers, optional TURN servers, and an optional voicemail number. The voicemail number starts as `*97`. Clear it to keep the waiting indicator without dialing.
 
 Transports:
 
@@ -47,6 +47,10 @@ Outbound calls support early media (`183 Session Progress`) by attaching the rem
 Incoming calls show an in-app prompt, an OS notification, and a tray update, including while the window is hidden. Ringtone and call audio can use different output devices. Device lists follow `devicechange`.
 
 Offered audio codecs are ordered Opus, PCMU, PCMA, G.722, then `telephone-event`.
+
+## Voicemail
+
+After an account registers, NodePhone subscribes to the SIP `message-summary` event and also accepts an unsolicited message-waiting `NOTIFY`. A `Voice-Message` count, in the NOTIFY body or on the message itself, lights an indicator under the window header for that account. The indicator shows the new and old counts when the header includes them. Call on that indicator, and Voicemail on the dial pad, dial the account's voicemail number. With the number left blank, the indicator still shows and nothing is dialed. The indicator clears when a later `NOTIFY` reports zero new messages or `Messages-Waiting: no`, and when the account unregisters.
 
 ## Call records
 
@@ -106,6 +110,7 @@ Unit tests cover SIP header rewriting, TCP framing, codec ordering, secret strip
 - `200 OK` registration against a real registrar
 - two-way audio, including carrier early media
 - hold, transfer, or DTMF against a PBX
+- a message-waiting `NOTIFY` from a voicemail server
 - certificate validation against a provider's TLS trunk
 
 Those need a SIP server. Point an account at one and confirm the registration lamp and a test call. A local registrar for that check is in [`lab/README.md`](lab/README.md).
