@@ -25,7 +25,7 @@ npm run build
 npm run preview
 ```
 
-`dev` sets `ELECTRON_DISABLE_SANDBOX=1` before Electron starts. On Linux that lets the window open when the system D-Bus socket is missing. `preview` and production do not set it, so the sandbox stays on.
+On Linux, `dev` and `preview` start a session bus when `DBUS_SESSION_BUS_ADDRESS` is missing or `autolaunch:`. Electron would otherwise run `dbus-launch`, which aborts the process before the window is shown. The sandbox stays on.
 
 `preview` launches the production build. On a machine without a display, run it under `xvfb-run`.
 
