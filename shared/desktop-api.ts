@@ -1,6 +1,5 @@
 import type { CallControlCommand, CallControlResponse, CallControlState } from "./call-control";
 import type { CreateCallBody, PatchCallBody } from "./call-records";
-import type { WatchedExtension } from "./presence";
 import type {
   AccountSecret,
   AppSettings,
@@ -30,11 +29,6 @@ export interface SipDesktopApi {
     list: () => Promise<Contact[]>;
     save: (contact: Contact) => Promise<Contact[]>;
     remove: (id: string) => Promise<Contact[]>;
-  };
-  presence: {
-    list: () => Promise<WatchedExtension[]>;
-    save: (extension: WatchedExtension) => Promise<WatchedExtension[]>;
-    remove: (id: string) => Promise<WatchedExtension[]>;
   };
   history: {
     list: () => Promise<CallLogEntry[]>;

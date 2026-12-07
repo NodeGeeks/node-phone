@@ -26,11 +26,6 @@ const sipDesktop: SipDesktopApi = {
     save: (contact) => ipcRenderer.invoke(Ipc.contactsSave, contact),
     remove: (id) => ipcRenderer.invoke(Ipc.contactsRemove, id),
   },
-  presence: {
-    list: () => ipcRenderer.invoke(Ipc.presenceList),
-    save: (extension) => ipcRenderer.invoke(Ipc.presenceSave, extension),
-    remove: (id) => ipcRenderer.invoke(Ipc.presenceRemove, id),
-  },
   history: {
     list: () => ipcRenderer.invoke(Ipc.historyList),
     add: (entry) => ipcRenderer.invoke(Ipc.historyAdd, entry),
