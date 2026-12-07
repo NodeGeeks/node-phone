@@ -1,3 +1,4 @@
+import type { ConferenceState } from "../../shared/conference";
 import type {
   AppSettings,
   CallLogEntry,
@@ -37,6 +38,7 @@ export interface CallView {
   ignored: boolean;
   parentCallId?: string;
   consultCallId?: string;
+  conference?: ConferenceState;
   quality?: CallQuality;
 }
 

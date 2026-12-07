@@ -3,6 +3,8 @@
  * 127.0.0.1. The phone executes the command. This module has no I/O.
  */
 
+import type { ConferencePartyStatus, ConferenceRole, ConferenceState } from "./conference";
+
 export interface CallControlLine {
   state: "unregistered" | "registering" | "registered" | "auth-failed";
   detail: string;
@@ -33,6 +35,7 @@ export interface CallControlCall {
   ignored: boolean;
   parentCallId?: string;
   consultCallId?: string;
+  conference?: ConferenceState;
 }
 
 export interface CallControlState {
@@ -56,6 +59,8 @@ export type CallControlCommand =
   | { type: "beginAttendedTransfer"; callId: string; target: string }
   | { type: "completeAttendedTransfer"; callId: string }
   | { type: "cancelAttendedTransfer"; callId: string }
+  | { type: "addConferenceParty"; callId: string; number: string }
+  | { type: "dropConferenceParty"; callId: string }
   | { type: "selectAccount"; accountId: string };
 
 export interface CallControlResponse {
@@ -80,6 +85,8 @@ export interface ControlledPhone {
   beginAttendedTransfer(callId: string, target: string): Promise<void>;
   completeAttendedTransfer(callId: string): Promise<void>;
   cancelAttendedTransfer(callId: string): Promise<void>;
+  addConferenceParty(callId: string, number: string): Promise<void>;
+  dropConferenceParty(callId: string): Promise<void>;
   selectAccount(accountId: string): Promise<void>;
 }
 
@@ -180,6 +187,10 @@ export async function executeCallControl(
         return await callAction(phone, command.callId, () => phone.completeAttendedTransfer(command.callId));
       case "cancelAttendedTransfer":
         return await callAction(phone, command.callId, () => phone.cancelAttendedTransfer(command.callId));
+      case "addConferenceParty":
+        return await callAction(phone, command.callId, () => phone.addConferenceParty(command.callId, command.number));
+      case "dropConferenceParty":
+        return await callAction(phone, command.callId, () => phone.dropConferenceParty(command.callId));
       default:
         return reject(404, "That call-control command is not supported.");
     }
@@ -249,7 +260,22 @@ function parseCallAction(callId: string, action: string, body: unknown): CallCon
     return { type: "dtmf", callId, tones };
   }
   if (action === "transfer") return parseTransfer(callId, body);
+  if (action === "conference") return parseConference(callId, body);
   return reject(404, "No call-control route at that path.");
+}
+
+function parseConference(callId: string, body: unknown): CallControlCommand | CallControlResponse {
+  const record = bodyRecord(body);
+  if (!record || unknownKeys(record, ["number", "drop"])) {
+    return reject(400, "Conference needs a number or drop.");
+  }
+  const drop = record.drop === true;
+  const number = record.number === undefined ? undefined : text(record.number, 128);
+  if (record.number !== undefined && !number) return reject(400, "number is invalid.");
+  if (drop === Boolean(number)) return reject(400, "Conference needs a number or drop.");
+  if (drop) return { type: "dropConferenceParty", callId };
+  if (number) return { type: "addConferenceParty", callId, number };
+  return reject(400, "Conference needs a number or drop.");
 }
 
 function parseTransfer(callId: string, body: unknown): CallControlCommand | CallControlResponse {
@@ -373,7 +399,39 @@ function parseCall(input: unknown): CallControlCall | null {
   if (typeof input.answeredAt === "number" && Number.isFinite(input.answeredAt)) call.answeredAt = input.answeredAt;
   if (typeof input.parentCallId === "string" && ID.test(input.parentCallId)) call.parentCallId = input.parentCallId;
   if (typeof input.consultCallId === "string" && ID.test(input.consultCallId)) call.consultCallId = input.consultCallId;
+  if (input.conference !== undefined) {
+    const conference = parseConferenceState(input.conference);
+    if (!conference) return null;
+    call.conference = conference;
+  }
   return call;
+}
+
+const CONFERENCE_PHASES = new Set(["idle", "dialing", "joined", "dropped"]);
+const CONFERENCE_ROLES = new Set(["self", "original", "third"]);
+const CONFERENCE_STATUSES = new Set(["connected", "dialing", "dropped"]);
+
+function parseConferenceState(input: unknown): ConferenceState | null {
+  if (!isRecord(input) || typeof input.phase !== "string" || !CONFERENCE_PHASES.has(input.phase)) return null;
+  if (!Array.isArray(input.parties) || input.parties.length < 2 || input.parties.length > 4) return null;
+  const parties: ConferenceState["parties"] = [];
+  for (const item of input.parties) {
+    if (!isRecord(item) || typeof item.role !== "string" || !CONFERENCE_ROLES.has(item.role)) return null;
+    if (typeof item.status !== "string" || !CONFERENCE_STATUSES.has(item.status)) return null;
+    if (typeof item.number !== "string" || typeof item.name !== "string") return null;
+    parties.push({
+      role: item.role as ConferenceRole,
+      status: item.status as ConferencePartyStatus,
+      number: clip(item.number, 128),
+      name: clip(item.name, 160),
+    });
+  }
+  const state: ConferenceState = { phase: input.phase as ConferenceState["phase"], parties };
+  if (input.thirdCallId !== undefined) {
+    if (typeof input.thirdCallId !== "string" || !ID.test(input.thirdCallId)) return null;
+    state.thirdCallId = input.thirdCallId;
+  }
+  return state;
 }
 
 function clip(value: string, max: number): string {
