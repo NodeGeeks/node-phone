@@ -7,9 +7,9 @@
   "main": "./out/main/main.js",
   "type": "module",
   "scripts": {
-    "dev": "ELECTRON_DISABLE_SANDBOX=1 electron-vite dev",
+    "dev": "node scripts/with-session-bus.mjs electron-vite dev",
     "build": "electron-vite build",
-    "preview": "electron-vite preview",
+    "preview": "node scripts/with-session-bus.mjs electron-vite preview",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "lint": "eslint .",
     "test": "node scripts/run-unit-tests.mjs"
