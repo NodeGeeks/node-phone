@@ -40,6 +40,10 @@ const sipDesktop: SipDesktopApi = {
     create: (body) => ipcRenderer.invoke(Ipc.callRecordsCreate, body),
     patch: (callId, body) => ipcRenderer.invoke(Ipc.callRecordsPatch, { callId, body }),
   },
+  recordings: {
+    list: () => ipcRenderer.invoke(Ipc.recordingsList),
+    save: (input) => ipcRenderer.invoke(Ipc.recordingsSave, input),
+  },
   callControl: {
     token: () => ipcRenderer.invoke(Ipc.callControlToken),
     publish: (state: CallControlState) => ipcRenderer.send(Ipc.callControlState, state),
