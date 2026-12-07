@@ -1,3 +1,4 @@
+import { normalizeWatchedExtension, type WatchedExtension } from "../shared/presence";
 import {
   DEFAULT_STUN,
   type AudioPrefs,
@@ -58,6 +59,17 @@ export function asContact(input: unknown): Contact {
     number: number.trim(),
     company: asString(record.company ?? "", "company", 120).trim(),
   };
+}
+
+export function asWatchedExtension(input: unknown): WatchedExtension {
+  const record = asRecord(input, "extension");
+  const id = asString(record.id, "id", 80).trim();
+  const accountId = asString(record.accountId, "accountId", 80).trim();
+  const extension = normalizeWatchedExtension(asString(record.extension, "extension", 128));
+  const label = asString(record.label ?? "", "label", 80).trim();
+  if (!id || !accountId) throw new Error("Invalid extension.");
+  if (!extension) throw new Error("Enter an extension or SIP URI.");
+  return { id, accountId, extension, label };
 }
 
 export function asCallLog(input: unknown): CallLogEntry {

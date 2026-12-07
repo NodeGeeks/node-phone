@@ -1,3 +1,4 @@
+import type { ExtensionPresence } from "../../shared/presence";
 import type {
   AppSettings,
   CallLogEntry,
@@ -49,6 +50,7 @@ export interface SoftphoneSnapshot {
   ready: boolean;
   accounts: SipAccount[];
   lines: LineStatus[];
+  extensions: ExtensionPresence[];
   calls: CallView[];
   contacts: Contact[];
   history: CallLogEntry[];
