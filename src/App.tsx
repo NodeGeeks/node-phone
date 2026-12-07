@@ -5,6 +5,7 @@ import { ActiveCallPanel } from "./components/ActiveCallPanel";
 import { CallHistory } from "./components/CallHistory";
 import { Contacts } from "./components/Contacts";
 import { Dialpad } from "./components/Dialpad";
+import { ExtensionPresence } from "./components/ExtensionPresence";
 import { IgnoredCallBanner, IncomingCallModal } from "./components/IncomingCallModal";
 import { useSoftphone } from "./state/SoftphoneContext";
 import type { LineState } from "./types/softphone";
@@ -69,9 +70,12 @@ function Shell() {
       <main className="min-h-0 flex-1">
         {!snapshot.ready ? <p className="px-4 py-8 text-center text-sm text-mist">Starting…</p> : null}
         {snapshot.ready && tab === "phone" ? (
-          <div className="flex h-full flex-col">
-            {ignored ? <IgnoredCallBanner call={ignored} /> : null}
-            {live.length > 0 ? <ActiveCallPanel calls={live} /> : <Dialpad />}
+          <div className="flex h-full min-h-0 flex-col">
+            <ExtensionPresence />
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {ignored ? <IgnoredCallBanner call={ignored} /> : null}
+              {live.length > 0 ? <ActiveCallPanel calls={live} /> : <Dialpad />}
+            </div>
           </div>
         ) : null}
         {snapshot.ready && tab === "history" ? <CallHistory /> : null}
