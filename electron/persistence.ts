@@ -6,6 +6,7 @@ import {
   emptyCallControlSettings,
   emptyCallRecordsSettings,
   emptySettings,
+  voicemailNumberOf,
   type AppSettings,
   type CallControlSettings,
   type CallLogEntry,
@@ -40,6 +41,7 @@ interface StoredAccount {
   stunServers: string[];
   turnUrls: string[];
   tlsVerify: boolean;
+  voicemailNumber?: string;
   hasPassword: boolean;
   hasTurnCredential: boolean;
 }
@@ -80,6 +82,7 @@ export class PhoneStore {
     const secrets = this.store.get("secrets");
     return this.store.get("accounts").map((account) => ({
       ...account,
+      voicemailNumber: voicemailNumberOf(account.voicemailNumber),
       hasPassword: Boolean(secrets[account.id]) && account.hasPassword,
       hasTurnCredential: Boolean(secrets[account.id]) && account.hasTurnCredential,
     }));
@@ -122,6 +125,7 @@ export class PhoneStore {
       stunServers: draft.stunServers,
       turnUrls: draft.turnUrls,
       tlsVerify: draft.tlsVerify,
+      voicemailNumber: draft.voicemailNumber.trim(),
       hasPassword: Boolean(nextSecret.sipPassword),
       hasTurnCredential: Boolean(nextSecret.turnCredential),
     };

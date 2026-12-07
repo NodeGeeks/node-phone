@@ -22,6 +22,11 @@ export function Dialpad() {
   const { snapshot, phone } = useSoftphone();
   const [number, setNumber] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const activeAccount =
+    snapshot.accounts.find((account) => account.id === snapshot.settings.activeAccountId) ??
+    snapshot.accounts.find((account) => account.enabled);
+  const voicemailNumber = activeAccount?.voicemailNumber.trim() ?? "";
+  const registered = snapshot.lines.some((line) => line.accountId === activeAccount?.id && line.state === "registered");
   const inputRef = useRef<HTMLInputElement>(null);
   const held = useRef<number | undefined>(undefined);
   const place = useCallback(
@@ -65,6 +70,23 @@ export function Dialpad() {
           className="w-full bg-transparent text-center font-mono text-3xl tracking-wide text-paper outline-none placeholder:text-mist/50"
         />
       </label>
+      {voicemailNumber ? (
+        <button
+          type="button"
+          className="mx-auto mt-3 rounded-full bg-panel px-4 py-1.5 text-xs font-semibold tracking-wide text-amber uppercase disabled:opacity-40"
+          aria-label="Call voicemail"
+          disabled={!registered}
+          onClick={() => {
+            if (!activeAccount) return;
+            setError(null);
+            void phone.callVoicemail(activeAccount.id).catch((caught: unknown) => {
+              setError(caught instanceof Error ? caught.message : "Voicemail could not be called.");
+            });
+          }}
+        >
+          Voicemail
+        </button>
+      ) : null}
       <div className="mt-4 grid grid-cols-3 gap-3">
         {KEYS.map(([digit, letters]) => (
           <button

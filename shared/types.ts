@@ -14,6 +14,8 @@ export interface SipAccount {
   stunServers: string[];
   turnUrls: string[];
   tlsVerify: boolean;
+  /** Dialed to check voicemail. Empty means the indicator is shown and nothing is dialed. */
+  voicemailNumber: string;
   hasPassword: boolean;
   hasTurnCredential: boolean;
 }
@@ -33,6 +35,7 @@ export interface SipAccountDraft {
   stunServers: string[];
   turnUrls: string[];
   tlsVerify: boolean;
+  voicemailNumber: string;
   password?: string;
   turnUsername?: string;
   turnCredential?: string;
@@ -167,6 +170,14 @@ export interface HistoryAddResult {
 }
 
 export const DEFAULT_STUN = "stun:stun.l.google.com:19302";
+
+/** Feature code the voicemail field starts with. Clear it to show the indicator without dialing. */
+export const DEFAULT_VOICEMAIL_NUMBER = "*97";
+
+/** Missing stored values use the default. A saved blank string stays blank. */
+export function voicemailNumberOf(value: string | undefined): string {
+  return typeof value === "string" ? value.trim() : DEFAULT_VOICEMAIL_NUMBER;
+}
 
 export function emptyCallRecordsSettings(): CallRecordsSettings {
   return {
