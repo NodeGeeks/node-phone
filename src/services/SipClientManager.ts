@@ -1,10 +1,13 @@
 import {
   Invitation,
   Inviter,
+  Notification,
   Registerer,
   RegistererState,
   SessionState,
   SIPExtension,
+  Subscriber,
+  SubscriptionState,
   UserAgent,
   UserAgentState,
   Web,
@@ -13,6 +16,7 @@ import {
 } from "sip.js";
 import { CallRecordReporter, measuredSeconds, parseInviteHints, type CallTiming, type HeaderBag } from "../../shared/call-records";
 import type { SavedRecordingFile } from "../../shared/call-recording";
+import { applyMessageWaiting, clearMessageWaiting, parseMessageWaiting } from "../../shared/mwi";
 import {
   attachThirdCall,
   audioMix,
@@ -43,6 +47,7 @@ interface Line {
   account: SipAccount;
   userAgent?: UserAgent;
   registerer?: Registerer;
+  subscriber?: Subscriber;
   attempt: number;
   authBlocked: boolean;
   closing: boolean;
@@ -86,6 +91,7 @@ export class SipClientManager {
     ready: false,
     accounts: [],
     lines: [],
+    voicemail: [],
     calls: [],
     contacts: [],
     history: [],
@@ -249,6 +255,14 @@ export class SipClientManager {
   async markHistorySeen(): Promise<void> {
     const missedCount = await window.sipDesktop.history.markSeen();
     this.patch({ settings: { ...this.snapshot.settings, missedCount } });
+  }
+
+  async callVoicemail(accountId?: string): Promise<void> {
+    const account = accountId ? this.accounts.find((item) => item.id === accountId) : this.accountFor();
+    if (!account) throw new Error("Choose an account before dialing.");
+    const number = account.voicemailNumber.trim();
+    if (!number) return;
+    await this.dial(number, { accountId: account.id });
   }
 
   async dial(input: string, options?: { accountId?: string; parentCallId?: string }): Promise<string> {
@@ -529,7 +543,7 @@ export class SipClientManager {
         if (line?.userAgent?.state === UserAgentState.Started) {
           await line.userAgent.reconnect();
           await line.registerer?.register();
-          this.setLine(account.id, "registered", "Registered");
+          this.markRegistered(line, true);
         } else {
           await this.register(account);
         }
@@ -750,7 +764,7 @@ export class SipClientManager {
     this.mixer.stop();
     this.audio.stopAll();
     this.calls.clear();
-    this.patch({ ready: false, calls: [], lines: [] });
+    this.patch({ ready: false, calls: [], lines: [], voicemail: [] });
   }
 
   private async register(account: SipAccount): Promise<void> {
@@ -794,6 +808,7 @@ export class SipClientManager {
         },
         delegate: {
           onInvite: (invitation) => this.onInvite(account, invitation),
+          onNotify: (notification) => this.onMessageWaiting(account.id, notification),
           onDisconnect: (error) => {
             if (line.closing || line.authBlocked) return;
             this.armRetry(account.id, error ? "The signaling connection dropped." : "Disconnected.");
@@ -811,8 +826,7 @@ export class SipClientManager {
       registerer.stateChange.addListener((state) => {
         if (line.closing) return;
         if (state === RegistererState.Registered) {
-          line.attempt = 0;
-          this.setLine(account.id, "registered", `Registered · ${account.transport.toUpperCase()}`);
+          this.markRegistered(line);
         } else if (state === RegistererState.Unregistered && !line.authBlocked && !line.closing) {
           this.armRetry(account.id, "Registration ended.");
         }
@@ -821,8 +835,8 @@ export class SipClientManager {
       await registerer.register({
         requestDelegate: {
           onAccept: () => {
-            line.attempt = 0;
-            this.setLine(account.id, "registered", `Registered · ${account.transport.toUpperCase()}`);
+            if (line.closing) return;
+            this.markRegistered(line);
           },
           onReject: (response) => {
             const code = response.message.statusCode ?? 0;
@@ -846,10 +860,19 @@ export class SipClientManager {
     const line = this.lines.get(accountId);
     if (!line) {
       await window.sipDesktop.bridge.stop(accountId).catch(() => undefined);
+      this.patch({ voicemail: clearMessageWaiting(this.snapshot.voicemail, accountId) });
       return;
     }
     line.closing = true;
     if (line.retryTimer) clearTimeout(line.retryTimer);
+    const subscriber = line.subscriber;
+    line.subscriber = undefined;
+    if (subscriber) {
+      await Promise.race([
+        subscriber.unsubscribe().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 500)),
+      ]);
+    }
     const agent = line.userAgent;
     this.lines.delete(accountId);
     if (agent && agent.state === UserAgentState.Started) {
@@ -1220,7 +1243,61 @@ export class SipClientManager {
     const lines = this.lineViews().filter((line) => line.accountId !== accountId);
     if (this.lines.has(accountId) || state !== "unregistered") lines.push({ accountId, state, detail });
     else if (state === "unregistered") lines.push({ accountId, state, detail });
-    this.patch({ lines });
+    const voicemail =
+      state === "registered" ? this.snapshot.voicemail : clearMessageWaiting(this.snapshot.voicemail, accountId);
+    this.patch({ lines, voicemail });
+  }
+
+  private markRegistered(line: Line, restartSubscription = false): void {
+    if (line.closing) return;
+    line.attempt = 0;
+    this.setLine(line.account.id, "registered", `Registered · ${line.account.transport.toUpperCase()}`);
+    this.ensureMessageWaiting(line, restartSubscription);
+  }
+
+  private ensureMessageWaiting(line: Line, restart = false): void {
+    if (line.closing || !line.userAgent) return;
+    const current = line.subscriber;
+    if (current && !restart && current.state !== SubscriptionState.Terminated) return;
+    if (current) {
+      line.subscriber = undefined;
+      void current.unsubscribe().catch(() => undefined);
+    }
+    try {
+      const target = UserAgent.makeURI(`sip:${encodeURIComponent(line.account.username)}@${line.account.domain}`);
+      if (!target) return;
+      const subscriber = new Subscriber(line.userAgent, target, "message-summary", {
+        expires: 3600,
+        extraHeaders: ["Accept: application/simple-message-summary"],
+      });
+      subscriber.delegate = {
+        onNotify: (notification) => this.onMessageWaiting(line.account.id, notification),
+      };
+      line.subscriber = subscriber;
+      void subscriber.subscribe();
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "Voicemail subscription failed.");
+    }
+  }
+
+  private onMessageWaiting(accountId: string, notification: Notification): void {
+    const request = notification.request;
+    const event = request.getHeader("Event")?.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (event && event !== "message-summary") {
+      void notification.reject({ statusCode: 489, reasonPhrase: "Bad Event" }).catch(() => undefined);
+      return;
+    }
+    void notification.accept().catch(() => undefined);
+    const summary = parseMessageWaiting({
+      body: request.body,
+      messagesWaiting: request.getHeader("Messages-Waiting"),
+      voiceMessage: request.getHeader("Voice-Message"),
+    });
+    if (!summary) return;
+    const line = this.lines.get(accountId);
+    const registered = this.snapshot.lines.some((item) => item.accountId === accountId && item.state === "registered");
+    if (!line || line.closing || !registered) return;
+    this.patch({ voicemail: applyMessageWaiting(this.snapshot.voicemail, accountId, summary) });
   }
 
   private lineViews(): LineStatus[] {

@@ -1,5 +1,6 @@
 import type { RecordingSession, SavedRecordingFile } from "../../shared/call-recording";
 import type { ConferenceState } from "../../shared/conference";
+import type { VoicemailIndicator } from "../../shared/mwi";
 import type {
   AppSettings,
   CallLogEntry,
@@ -52,6 +53,7 @@ export interface SoftphoneSnapshot {
   ready: boolean;
   accounts: SipAccount[];
   lines: LineStatus[];
+  voicemail: VoicemailIndicator[];
   calls: CallView[];
   contacts: Contact[];
   history: CallLogEntry[];

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DEFAULT_STUN, type SipAccount, type SipAccountDraft, type SipTransport } from "../../shared/types";
+import { DEFAULT_STUN, DEFAULT_VOICEMAIL_NUMBER, type SipAccount, type SipAccountDraft, type SipTransport } from "../../shared/types";
 import { useSoftphone } from "../state/SoftphoneContext";
 import { AudioSettings } from "./AudioSettings";
 import { CallControlSettings } from "./CallControlSettings";
@@ -28,6 +28,7 @@ export function AccountSettings() {
       stunServers: [DEFAULT_STUN],
       turnUrls: [],
       tlsVerify: true,
+      voicemailNumber: DEFAULT_VOICEMAIL_NUMBER,
     });
   };
 
@@ -47,6 +48,7 @@ export function AccountSettings() {
       stunServers: account.stunServers,
       turnUrls: account.turnUrls,
       tlsVerify: account.tlsVerify,
+      voicemailNumber: account.voicemailNumber,
     });
   };
 
@@ -127,6 +129,13 @@ export function AccountSettings() {
             </div>
           </label>
           <Field label="SIP domain" value={draft.domain} onChange={(domain) => setDraft({ ...draft, domain })} placeholder="pbx.example.com" />
+          <Field
+            label="Voicemail number"
+            value={draft.voicemailNumber}
+            onChange={(voicemailNumber) => setDraft({ ...draft, voicemailNumber })}
+            placeholder="*97"
+          />
+          <p className="text-xs text-mist">Dialed to check voicemail. Leave blank to show a waiting indicator without calling.</p>
           <Field label="Outbound proxy" value={draft.outboundProxy} onChange={(outboundProxy) => setDraft({ ...draft, outboundProxy })} placeholder="optional host or host:port" />
           <label className="block text-sm">
             <span className="mb-1 block text-mist">Transport</span>
