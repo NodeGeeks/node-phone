@@ -19,6 +19,8 @@ export const Ipc = {
   encryptionStatus: "system:encryption",
   callRecordsCreate: "call-records:create",
   callRecordsPatch: "call-records:patch",
+  recordingsList: "recordings:list",
+  recordingsSave: "recordings:save",
   callControlToken: "call-control:token",
   callControlState: "call-control:state",
   callControlResult: "call-control:result",

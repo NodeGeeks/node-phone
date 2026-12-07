@@ -1,5 +1,6 @@
 import type { CallControlCommand, CallControlResponse, CallControlState } from "./call-control";
 import type { CreateCallBody, PatchCallBody } from "./call-records";
+import type { RecordingList, RecordingSaveRequest, RecordingSaveResult } from "./call-recording";
 import type {
   AccountSecret,
   AppSettings,
@@ -43,6 +44,10 @@ export interface SipDesktopApi {
   callRecords: {
     create: (body: CreateCallBody) => Promise<boolean>;
     patch: (callId: string, body: PatchCallBody) => Promise<boolean>;
+  };
+  recordings: {
+    list: () => Promise<RecordingList>;
+    save: (input: RecordingSaveRequest) => Promise<RecordingSaveResult>;
   };
   callControl: {
     token: () => Promise<string>;

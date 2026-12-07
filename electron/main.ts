@@ -16,6 +16,7 @@ import { resolveCallRecordsConfig } from "./call-records-config";
 import { CallControlServer } from "./call-control-server";
 import { CallRecordsSync } from "./call-records-sync";
 import { encryptionStatus } from "./credential-vault";
+import { listCallRecordings, parseRecordingSave, recordingsFolder, saveCallRecording } from "./recordings";
 import { phoneIcon } from "./icon";
 import { PhoneStore } from "./persistence";
 import { SipTransportBridge } from "./sip-transport-bridge";
@@ -253,6 +254,11 @@ function installIpc(): void {
         ? (record.body as Record<string, unknown>)
         : { error: "The phone returned an empty result." };
     waiter.resolve({ status: typeof record.status === "number" ? record.status : 500, body });
+  });
+  handle(Ipc.recordingsList, () => listCallRecordings(recordingsFolder(app.getPath("userData"))));
+  handle(Ipc.recordingsSave, (payload) => {
+    const message = parseRecordingSave(payload);
+    return saveCallRecording(recordingsFolder(app.getPath("userData")), message.fileName, message.bytes);
   });
   handle(Ipc.callRecordsCreate, (payload) => records().create(payload));
   handle(Ipc.callRecordsPatch, (payload) => {
