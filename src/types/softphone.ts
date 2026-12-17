@@ -1,4 +1,5 @@
 import type { RecordingSession, SavedRecordingFile } from "../../shared/call-recording";
+import type { ConferenceState } from "../../shared/conference";
 import type { VoicemailIndicator } from "../../shared/mwi";
 import type {
   AppSettings,
@@ -39,6 +40,7 @@ export interface CallView {
   ignored: boolean;
   parentCallId?: string;
   consultCallId?: string;
+  conference?: ConferenceState;
   quality?: CallQuality;
 }
 

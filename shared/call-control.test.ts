@@ -69,6 +69,14 @@ function phone(overrides: Partial<ControlledPhone> = {}): ControlledPhone & { ca
       seen.push(`cancel:${id}`);
       return Promise.resolve();
     },
+    addConferenceParty: (id, number) => {
+      seen.push(`conference:${id}:${number}`);
+      return Promise.resolve();
+    },
+    dropConferenceParty: (id) => {
+      seen.push(`drop:${id}`);
+      return Promise.resolve();
+    },
     selectAccount: (id) => {
       seen.push(`select:${id}`);
       return Promise.resolve();
@@ -110,6 +118,15 @@ test("dial, mute, dtmf, and transfer parse into commands", () => {
     target: "1003",
   });
   assert.deepEqual(command("POST", "/v1/calls/call-1/answer"), { type: "answer", callId: "call-1" });
+  assert.deepEqual(command("POST", "/v1/calls/call-1/conference", { number: "1003" }), {
+    type: "addConferenceParty",
+    callId: "call-1",
+    number: "1003",
+  });
+  assert.deepEqual(command("POST", "/v1/calls/call-1/conference", { drop: true }), {
+    type: "dropConferenceParty",
+    callId: "call-1",
+  });
 });
 
 function rejected(method: string, path: string, body?: unknown): number {
@@ -123,6 +140,8 @@ test("bad call-control requests are rejected before they reach the phone", () =>
   assert.equal(rejected("POST", "/v1/calls/call-1/mute", { muted: "yes" }), 400);
   assert.equal(rejected("POST", "/v1/calls/call-1/dtmf", { tones: "hello" }), 400);
   assert.equal(rejected("POST", "/v1/calls/call-1/transfer", { target: "1003", complete: true }), 400);
+  assert.equal(rejected("POST", "/v1/calls/call-1/conference", { number: "1003", drop: true }), 400);
+  assert.equal(rejected("POST", "/v1/calls/call-1/conference", {}), 400);
   assert.equal(rejected("POST", "/v1/calls/call-1/answer", { extra: true }), 400);
   assert.equal(rejected("GET", "/v1/nope"), 404);
   assert.equal(rejected("POST", "/v1/phone"), 405);
@@ -191,6 +210,15 @@ test("a phone snapshot keeps call fields and drops anything else", () => {
         held: false,
         earlyMedia: false,
         ignored: false,
+        conference: {
+          phase: "joined",
+          thirdCallId: "call-3",
+          parties: [
+            { role: "self", number: "1001", name: "Desk", status: "connected" },
+            { role: "original", number: "1002", name: "Ada", status: "connected" },
+            { role: "third", number: "1003", name: "Ben", status: "connected" },
+          ],
+        },
       },
     ],
     history: [{ secret: true }],
@@ -198,5 +226,16 @@ test("a phone snapshot keeps call fields and drops anything else", () => {
   assert.equal(state?.accounts[0]?.username, "1001");
   assert.equal("password" in (state?.accounts[0] ?? {}), false);
   assert.equal(state?.calls[0]?.phase, "ringing");
+  assert.equal(state?.calls[0]?.conference?.phase, "joined");
+  assert.equal(state?.calls[0]?.conference?.parties[2]?.name, "Ben");
   assert.equal(parseCallControlState({ ready: "yes" }), null);
+});
+
+test("conference commands add or drop the third party", async () => {
+  const live = phone();
+  const added = await executeCallControl(live, { type: "addConferenceParty", callId: "call-1", number: "1003" });
+  assert.deepEqual(added, { status: 200, body: { ok: true } });
+  const dropped = await executeCallControl(live, { type: "dropConferenceParty", callId: "call-1" });
+  assert.deepEqual(dropped, { status: 200, body: { ok: true } });
+  assert.deepEqual(live.calls, ["conference:call-1:1003", "drop:call-1"]);
 });

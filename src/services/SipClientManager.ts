@@ -18,6 +18,15 @@ import { CallRecordReporter, measuredSeconds, parseInviteHints, type CallTiming,
 import type { SavedRecordingFile } from "../../shared/call-recording";
 import { applyMessageWaiting, clearMessageWaiting, parseMessageWaiting } from "../../shared/mwi";
 import {
+  attachThirdCall,
+  audioMix,
+  dialThirdParty,
+  dropThirdParty,
+  idleConference,
+  joinThirdParty,
+  usesLocalMix,
+} from "../../shared/conference";
+import {
   emptySettings,
   type AccountSecret,
   type CallDisposition,
@@ -28,6 +37,7 @@ import {
 } from "../../shared/types";
 import type { CallView, LineState, LineStatus, SoftphoneSnapshot } from "../types/softphone";
 import { AudioManager } from "./AudioManager";
+import { ConferenceMixer } from "./ConferenceMixer";
 import { LocalCallRecorder } from "./LocalCallRecorder";
 import { explainSipStatus, isAuthFailure } from "./diagnostics";
 import { preferTelephonyCodecs } from "./sdp";
@@ -64,6 +74,7 @@ interface LiveCall {
 
 export class SipClientManager {
   readonly audio = new AudioManager();
+  private readonly mixer = new ConferenceMixer();
   private readonly recorder = new LocalCallRecorder();
   private recordingSave: Promise<void> | null = null;
   private readonly records = new CallRecordReporter({
@@ -402,36 +413,22 @@ export class SipClientManager {
         live.muteStartedAt = undefined;
         this.publishMetrics(live, at);
       }
+      const phase = live.view.conference?.phase;
+      if (phase === "dialing" || phase === "joined") this.mixer.setMicMuted(muted);
     }
     this.patchCall(callId, { muted });
   }
 
   async hold(callId: string): Promise<void> {
-    const live = this.calls.get(callId);
-    if (!live) return;
-    await live.session.invite({
-      sessionDescriptionHandlerModifiers: [Web.holdModifier],
-      sessionDescriptionHandlerOptions: mediaOptions(this.audio, true),
-    });
-    const at = Date.now();
-    if (live.holdStartedAt === undefined) live.holdStartedAt = at;
-    this.patchCall(callId, { held: true, phase: "held" });
-    this.publishMetrics(live, at);
+    await this.holdCall(callId);
+    await this.syncConferenceHold(callId, true);
   }
 
   async resume(callId: string): Promise<void> {
+    await this.resumeCall(callId);
+    await this.syncConferenceHold(callId, false);
     const live = this.calls.get(callId);
-    if (!live) return;
-    await live.session.invite({
-      sessionDescriptionHandlerOptions: mediaOptions(this.audio, false),
-    });
-    const at = Date.now();
-    if (live.holdStartedAt !== undefined) {
-      live.holdClosedMs += Math.max(0, at - live.holdStartedAt);
-      live.holdStartedAt = undefined;
-    }
-    this.patchCall(callId, { held: false, phase: "connected" });
-    this.publishMetrics(live, at);
+    if (live?.view.conference && usesLocalMix(live.view.conference)) await this.refreshConferenceMix(live);
   }
 
   async sendDtmf(callId: string, tone: string): Promise<void> {
@@ -458,6 +455,7 @@ export class SipClientManager {
   async blindTransfer(callId: string, target: string): Promise<void> {
     const live = this.calls.get(callId);
     if (!live) return;
+    if (this.conferenceBusy(live)) throw new Error("Drop the third party before transferring.");
     const uri = UserAgent.makeURI(dialUri(target, live.account.domain) ?? "");
     if (!uri) throw new Error("That transfer target is not a dialable number.");
     await live.session.refer(uri);
@@ -468,6 +466,7 @@ export class SipClientManager {
   async beginAttendedTransfer(callId: string, target: string): Promise<void> {
     const live = this.calls.get(callId);
     if (!live) return;
+    if (this.conferenceBusy(live)) throw new Error("Drop the third party before transferring.");
     if (!live.view.held) await this.hold(callId);
     const consultId = await this.dial(target, { accountId: live.account.id, parentCallId: callId });
     this.patchCall(callId, { consultCallId: consultId });
@@ -489,6 +488,50 @@ export class SipClientManager {
     if (!live?.view.consultCallId) return;
     await this.hangup(live.view.consultCallId);
     if (live.view.held) await this.resume(callId);
+  }
+
+  async addConferenceParty(callId: string, number: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live) throw new Error("That call is no longer up.");
+    if (live.view.parentCallId) throw new Error("Add the third party from the original call.");
+    if (live.view.consultCallId) throw new Error("Finish the transfer before adding a third party.");
+    if (live.view.held) throw new Error("Resume the call, then add a third party.");
+    if (live.view.phase !== "connected") throw new Error("Add a third party once the call is connected.");
+    const previous = live.view.conference;
+    const dialing = dialThirdParty(previous ?? idleConference(this.conferenceSeed(live)), number);
+    this.patchCall(callId, { conference: dialing });
+    let thirdId: string;
+    try {
+      thirdId = await this.dial(number.trim(), { accountId: live.account.id, parentCallId: callId });
+    } catch (error) {
+      const current = this.calls.get(callId);
+      if (current?.view.conference?.phase === "dialing" && !current.view.conference.thirdCallId) {
+        this.patchCall(callId, { conference: previous });
+      }
+      throw error;
+    }
+    const current = this.calls.get(callId);
+    const conference = current?.view.conference;
+    if (!current || !conference || (conference.phase !== "dialing" && conference.thirdCallId !== thirdId)) {
+      await this.hangup(thirdId);
+      return;
+    }
+    if (conference.phase === "joined" && conference.thirdCallId === thirdId) return;
+    const attached = attachThirdCall(conference, thirdId);
+    this.patchCall(callId, { conference: attached });
+    const third = this.calls.get(thirdId);
+    const anchor = this.calls.get(callId);
+    if (third?.answered && anchor) this.joinConference(anchor, third);
+  }
+
+  async dropConferenceParty(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    const conference = live?.view.conference;
+    if (!live || !conference) throw new Error("There is no third party to drop.");
+    const thirdId = conference.thirdCallId;
+    this.patchCall(callId, { conference: dropThirdParty(conference) });
+    await this.restoreAnchorAudio(live);
+    if (thirdId) await this.hangup(thirdId);
   }
 
   async reregisterAll(): Promise<void> {
@@ -516,6 +559,171 @@ export class SipClientManager {
       line.retryTimer = undefined;
       this.setLine(line.account.id, "unregistered", "Network offline. Registration resumes when the link returns.");
     }
+  }
+
+  private async holdCall(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live || live.view.held) return;
+    await live.session.invite({
+      sessionDescriptionHandlerModifiers: [Web.holdModifier],
+      sessionDescriptionHandlerOptions: mediaOptions(this.audio, true),
+    });
+    const at = Date.now();
+    if (live.holdStartedAt === undefined) live.holdStartedAt = at;
+    this.patchCall(callId, { held: true, phase: "held" });
+    this.publishMetrics(live, at);
+  }
+
+  private async resumeCall(callId: string): Promise<void> {
+    const live = this.calls.get(callId);
+    if (!live || !live.view.held) return;
+    await live.session.invite({
+      sessionDescriptionHandlerOptions: mediaOptions(this.audio, false),
+    });
+    const at = Date.now();
+    if (live.holdStartedAt !== undefined) {
+      live.holdClosedMs += Math.max(0, at - live.holdStartedAt);
+      live.holdStartedAt = undefined;
+    }
+    this.patchCall(callId, { held: false, phase: "connected" });
+    this.publishMetrics(live, at);
+  }
+
+  private async syncConferenceHold(callId: string, hold: boolean): Promise<void> {
+    const live = this.calls.get(callId);
+    const phase = live?.view.conference?.phase;
+    const thirdId = live?.view.conference?.thirdCallId;
+    if (!thirdId || (phase !== "dialing" && phase !== "joined")) return;
+    const third = this.calls.get(thirdId);
+    if (!third || third.session.state !== SessionState.Established) return;
+    if (hold) await this.holdCall(thirdId);
+    else await this.resumeCall(thirdId);
+  }
+
+  private conferenceBusy(live: LiveCall): boolean {
+    const phase = live.view.conference?.phase;
+    return phase === "dialing" || phase === "joined";
+  }
+
+  private conferenceSeed(live: LiveCall) {
+    return {
+      selfNumber: live.account.username,
+      selfName: live.account.displayName || live.account.username,
+      originalNumber: live.view.remoteNumber,
+      originalName: live.view.remoteName,
+    };
+  }
+
+  private joinConference(anchor: LiveCall, third: LiveCall): void {
+    const conference = anchor.view.conference;
+    if (!conference || conference.phase !== "dialing") return;
+    if (conference.thirdCallId && conference.thirdCallId !== third.view.id) return;
+    this.patchCall(anchor.view.id, {
+      conference: joinThirdParty(conference, {
+        callId: third.view.id,
+        number: third.view.remoteNumber,
+        name: third.view.remoteName,
+      }),
+    });
+    const updated = this.calls.get(anchor.view.id);
+    if (updated) void this.finishJoin(updated, third);
+  }
+
+  private async finishJoin(anchor: LiveCall, third: LiveCall): Promise<void> {
+    try {
+      await this.refreshConferenceMix(anchor);
+      if (anchor.view.held && third.session.state === SessionState.Established && !third.view.held) {
+        await this.holdCall(third.view.id);
+      }
+    } catch (error) {
+      this.fail(error, "The conference audio could not be mixed.");
+    }
+  }
+
+  private async refreshConferenceMix(anchor: LiveCall): Promise<void> {
+    const conference = this.calls.get(anchor.view.id)?.view.conference ?? anchor.view.conference;
+    if (!conference || !usesLocalMix(conference)) return;
+    const third = conference.thirdCallId ? this.calls.get(conference.thirdCallId) : undefined;
+    const mic = webHandler(anchor.session)?.localMediaStream;
+    const originalRemote = webHandler(anchor.session)?.remoteMediaStream;
+    const thirdRemote = third ? webHandler(third.session)?.remoteMediaStream : undefined;
+    if (!third || !mic?.getAudioTracks().length || !originalRemote?.getAudioTracks().length || !thirdRemote?.getAudioTracks().length) {
+      return;
+    }
+    await this.mixer.apply({
+      mixes: audioMix(conference),
+      mic,
+      micMuted: anchor.view.muted,
+      legs: [
+        { sink: "original", remote: originalRemote, setOutbound: (track) => replaceOutbound(anchor.session, track) },
+        { sink: "third", remote: thirdRemote, setOutbound: (track) => replaceOutbound(third.session, track) },
+      ],
+      playLocal: (stream) => this.audio.attachRemote(stream),
+    });
+    const outbound = audioSender(third.session)?.track;
+    webHandler(third.session)?.localMediaStream.getAudioTracks().forEach((track) => {
+      if (track !== outbound) track.enabled = false;
+    });
+  }
+
+  private async restoreAnchorAudio(anchor: LiveCall): Promise<void> {
+    const mic = webHandler(anchor.session)?.localMediaStream.getAudioTracks()[0];
+    const sender = audioSender(anchor.session);
+    if (mic && sender && sender.track !== mic) await sender.replaceTrack(mic).catch(() => undefined);
+    this.mixer.stop();
+    const remote = webHandler(anchor.session)?.remoteMediaStream;
+    if (remote && remote.getAudioTracks().length > 0 && anchor.session.state !== SessionState.Terminated) {
+      await this.audio.attachRemote(remote);
+    }
+  }
+
+  private detachConference(live: LiveCall): void {
+    this.releaseThirdParty(live);
+    const thirdId = live.view.conference?.thirdCallId;
+    const phase = live.view.conference?.phase;
+    if (thirdId && (phase === "dialing" || phase === "joined")) {
+      this.mixer.stop();
+      void this.hangup(thirdId).catch(() => undefined);
+    }
+  }
+
+  private releaseThirdParty(live: LiveCall): void {
+    const anchorId = live.view.parentCallId;
+    if (!anchorId) return;
+    const anchor = this.calls.get(anchorId);
+    const conference = anchor?.view.conference;
+    if (!anchor || !conference) return;
+    if (conference.thirdCallId && conference.thirdCallId !== live.view.id) return;
+    if (conference.phase !== "dialing" && conference.phase !== "joined") return;
+    this.patchCall(anchorId, { conference: dropThirdParty(conference) });
+    const updated = this.calls.get(anchorId);
+    if (updated) void this.restoreAnchorAudio(updated).catch(() => undefined);
+  }
+
+  private conferenceOwnsPlayback(callId: string): boolean {
+    const live = this.calls.get(callId);
+    if (!live) return false;
+    if (live.view.conference && usesLocalMix(live.view.conference)) return true;
+    if (!live.view.parentCallId) return false;
+    const anchor = this.calls.get(live.view.parentCallId);
+    const conference = anchor?.view.conference;
+    if (!conference || (conference.phase !== "dialing" && conference.phase !== "joined")) return false;
+    return !conference.thirdCallId || conference.thirdCallId === callId;
+  }
+
+  private conferenceAnchor(callId: string): LiveCall | undefined {
+    const live = this.calls.get(callId);
+    if (!live) return undefined;
+    if (live.view.conference) return live;
+    if (!live.view.parentCallId) return undefined;
+    return this.calls.get(live.view.parentCallId);
+  }
+
+  private noteConferenceEstablished(live: LiveCall): void {
+    if (!live.view.parentCallId) return;
+    const anchor = this.calls.get(live.view.parentCallId);
+    if (!anchor?.view.conference || anchor.view.conference.phase !== "dialing") return;
+    this.joinConference(anchor, live);
   }
 
   private async boot(token: number): Promise<void> {
@@ -553,6 +761,7 @@ export class SipClientManager {
     }
     const ids = [...this.lines.keys()];
     for (const id of ids) await this.unregister(id);
+    this.mixer.stop();
     this.audio.stopAll();
     this.calls.clear();
     this.patch({ ready: false, calls: [], lines: [], voicemail: [] });
@@ -770,6 +979,7 @@ export class SipClientManager {
       this.records.markAnswered(live.view.id, new Date(answeredAt).toISOString());
       this.publishMetrics(live, answeredAt);
       this.pullRemote(live.session, live.view.id);
+      this.noteConferenceEstablished(live);
       this.startQuality(live);
       void window.sipDesktop.notify.dismiss(live.view.id);
     }
@@ -790,6 +1000,7 @@ export class SipClientManager {
   private async finishCall(live: LiveCall): Promise<void> {
     if (live.finished) return;
     live.finished = true;
+    this.detachConference(live);
     if (live.qualityTimer) clearInterval(live.qualityTimer);
     if (this.recorder.activeSession()?.callId === live.view.id) {
       try {
@@ -926,6 +1137,14 @@ export class SipClientManager {
   private pullRemoteFrom(handler: Web.SessionDescriptionHandler, callId: string, provisional: boolean): void {
     const stream = handler.remoteMediaStream;
     if (stream.getAudioTracks().length === 0) return;
+    if (this.conferenceOwnsPlayback(callId)) {
+      const anchor = this.conferenceAnchor(callId);
+      if (anchor?.view.conference && usesLocalMix(anchor.view.conference)) {
+        void this.refreshConferenceMix(anchor).catch((error) => this.fail(error, "The conference audio could not be mixed."));
+      }
+      this.syncTones();
+      return;
+    }
     void this.audio.attachRemote(stream);
     if (provisional) {
       this.noteEarlyMedia(callId);
@@ -983,7 +1202,11 @@ export class SipClientManager {
     const views = [...this.calls.values()].map((call) => call.view);
     const incoming = views.some((call) => call.direction === "incoming" && call.phase === "ringing" && !call.ignored);
     const ringback = views.some(
-      (call) => call.direction === "outgoing" && call.phase === "ringing" && !call.earlyMedia,
+      (call) =>
+        call.direction === "outgoing" &&
+        call.phase === "ringing" &&
+        !call.earlyMedia &&
+        !this.conferenceOwnsPlayback(call.id),
     );
     if (incoming) this.audio.playRingtone();
     else this.audio.stopRingtone();
@@ -1097,6 +1320,7 @@ export class SipClientManager {
     const live = this.calls.get(callId);
     if (!live) return;
     live.view = { ...live.view, ...patch };
+    if ("conference" in patch && patch.conference === undefined) delete live.view.conference;
     this.emitCalls();
   }
 
@@ -1116,6 +1340,17 @@ export class SipClientManager {
   private enqueue(task: () => Promise<void>): void {
     this.chain = this.chain.then(task).catch((error) => this.fail(error, "The phone hit an unexpected error."));
   }
+}
+
+function replaceOutbound(session: Session, track: MediaStreamTrack): Promise<void> {
+  const sender = audioSender(session);
+  if (!sender) return Promise.reject(new Error("This call has no audio to conference."));
+  if (sender.track === track) return Promise.resolve();
+  return sender.replaceTrack(track);
+}
+
+function audioSender(session: Session): RTCRtpSender | undefined {
+  return webHandler(session)?.peerConnection?.getSenders().find((sender) => sender.track?.kind === "audio");
 }
 
 function mediaOptions(audio: AudioManager, hold = false) {

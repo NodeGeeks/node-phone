@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Circle, Grid3x3, Mic, MicOff, Pause, PhoneForwarded, PhoneOff, Play, Square } from "lucide-react";
+import { Circle, Grid3x3, Mic, MicOff, Pause, PhoneForwarded, PhoneOff, Play, Square, UserPlus } from "lucide-react";
 import { captureNotice } from "../../shared/call-recording";
+import { conferenceRoster, conferenceStatusLabel } from "../../shared/conference";
 import { RecordingsList } from "./RecordingsList";
 import { useSoftphone } from "../state/SoftphoneContext";
 import type { CallView } from "../types/softphone";
@@ -9,14 +10,26 @@ const TONES = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 
 export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
   const { phone, snapshot } = useSoftphone();
-  const focused = calls.find((call) => call.phase !== "held") ?? calls[0];
+  const shown = withoutConferenceGuests(calls);
+  const focused = shown.find((call) => call.phase !== "held") ?? shown[0];
   const [keypad, setKeypad] = useState(false);
   const [transfer, setTransfer] = useState(false);
+  const [addParty, setAddParty] = useState(false);
   const [target, setTarget] = useState("");
+  const [thirdNumber, setThirdNumber] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   if (!focused) return null;
   const consult = calls.find((call) => call.id === focused.consultCallId);
+  const conference = focused.conference;
+  const roster = conference && conference.phase !== "idle" ? conferenceRoster(conference) : [];
+  const status = conference ? conferenceStatusLabel(conference) : null;
+  const canAdd =
+    focused.phase === "connected" &&
+    !focused.held &&
+    !focused.parentCallId &&
+    !focused.consultCallId &&
+    (!conference || conference.phase === "idle" || conference.phase === "dropped");
   const recording = snapshot.recording;
   const showRecord = focused.phase === "connected" || recording !== null;
 
@@ -54,14 +67,44 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
         ) : null}
       </div>
 
-      {calls.length > 1 ? (
+      {shown.length > 1 ? (
         <div className="mt-4 flex justify-center gap-2">
-          {calls.map((call) => (
+          {shown.map((call) => (
             <span key={call.id} className="rounded-full bg-panel-2 px-3 py-1 text-xs text-mist">
               {call.remoteNumber} · {call.phase}
             </span>
           ))}
         </div>
+      ) : null}
+
+      {status && roster.length > 0 ? (
+        <section className="mt-4 rounded-2xl bg-panel p-3" aria-label="Conference" aria-live="polite">
+          <p className="text-xs tracking-[0.16em] text-amber uppercase">{status}</p>
+          <ul className="mt-2 space-y-2">
+            {roster.map((party) => (
+              <li key={party.role} className="flex items-center gap-2 text-sm">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${party.status === "connected" ? "bg-mint" : party.status === "dialing" ? "bg-amber" : "bg-mist"}`}
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="font-medium">{party.name}</span>
+                  {party.role === "self" ? null : <span className="font-mono text-mist"> {party.number}</span>}
+                </span>
+                <span className="text-xs text-mist">{partyStatus(party.status)}</span>
+                {party.droppable ? (
+                  <button
+                    type="button"
+                    className="rounded-lg bg-panel-2 px-2 py-1 text-xs"
+                    aria-label={`Drop ${party.name}`}
+                    onClick={() => void run(() => phone.dropConferenceParty(focused.id))}
+                  >
+                    Drop
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <div className="mt-auto grid grid-cols-3 gap-3">
@@ -88,6 +131,9 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
         ) : null}
         <Tool label="Keypad" icon={Grid3x3} pressed={keypad} onClick={() => setKeypad((open) => !open)} />
         <Tool label="Transfer" icon={PhoneForwarded} pressed={transfer} onClick={() => setTransfer((open) => !open)} />
+        {canAdd ? (
+          <Tool label="Add" icon={UserPlus} pressed={addParty} onClick={() => setAddParty((open) => !open)} />
+        ) : null}
       </div>
 
       {keypad ? (
@@ -153,6 +199,31 @@ export function ActiveCallPanel({ calls }: { calls: CallView[] }) {
         </form>
       ) : null}
 
+      {canAdd && addParty ? (
+        <form
+          className="mt-4 space-y-2 rounded-2xl bg-panel p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(async () => {
+              await phone.addConferenceParty(focused.id, thirdNumber);
+              setThirdNumber("");
+              setAddParty(false);
+            });
+          }}
+        >
+          <input
+            value={thirdNumber}
+            onChange={(event) => setThirdNumber(event.target.value)}
+            placeholder="Number to add"
+            aria-label="Third party number"
+            className="w-full rounded-xl bg-ink px-3 py-2 outline-none ring-1 ring-line"
+          />
+          <button type="submit" className="w-full rounded-xl bg-mint py-2 text-sm text-ink">
+            Add to call
+          </button>
+        </form>
+      ) : null}
+
       {error ? <p className="mt-3 text-center text-sm text-rose">{error}</p> : null}
       <RecordingsList directory={snapshot.recordingsDirectory} files={snapshot.recordings} />
 
@@ -213,7 +284,24 @@ function Timer({ from }: { from: number }) {
   );
 }
 
+function withoutConferenceGuests(calls: CallView[]): CallView[] {
+  return calls.filter((call) => {
+    if (!call.parentCallId) return true;
+    const parent = calls.find((item) => item.id === call.parentCallId);
+    const phase = parent?.conference?.phase;
+    return phase !== "dialing" && phase !== "joined" && phase !== "dropped";
+  });
+}
+
+function partyStatus(status: "connected" | "dialing" | "dropped"): string {
+  if (status === "dialing") return "Dialing";
+  if (status === "dropped") return "Dropped";
+  return "Connected";
+}
+
 function labelFor(call: CallView): string {
+  if (call.conference?.phase === "joined") return "Conference";
+  if (call.conference?.phase === "dialing") return "Adding a party";
   if (call.earlyMedia && call.phase !== "connected") return "Early media";
   if (call.phase === "held") return "On hold";
   if (call.phase === "ringing") return call.direction === "incoming" ? "Incoming" : "Ringing";

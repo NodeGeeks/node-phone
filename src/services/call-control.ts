@@ -38,6 +38,7 @@ export function projectCallControl(snapshot: SoftphoneSnapshot): CallControlStat
       ignored: call.ignored,
       ...(call.parentCallId ? { parentCallId: call.parentCallId } : {}),
       ...(call.consultCallId ? { consultCallId: call.consultCallId } : {}),
+      ...(call.conference ? { conference: call.conference } : {}),
     })),
   };
 }
@@ -66,6 +67,8 @@ export function controlPhone(phone: SipClientManager): ControlledPhone {
     beginAttendedTransfer: (callId, target) => phone.beginAttendedTransfer(callId, target),
     completeAttendedTransfer: (callId) => phone.completeAttendedTransfer(callId),
     cancelAttendedTransfer: (callId) => phone.cancelAttendedTransfer(callId),
+    addConferenceParty: (callId, number) => phone.addConferenceParty(callId, number),
+    dropConferenceParty: (callId) => phone.dropConferenceParty(callId),
     selectAccount: (accountId) => phone.selectAccount(accountId),
   };
 }

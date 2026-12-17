@@ -44,6 +44,8 @@ Passwords are encrypted with `safeStorage` and kept out of the settings file. If
 
 Outbound calls support early media (`183 Session Progress`) by attaching the remote audio stream before `200 OK`. In a call you can mute, hold and resume (`re-INVITE` with `a=sendonly` / `a=sendrecv`), send DTMF (RFC 4733, then SIP INFO), and transfer blind or attended (`REFER`, with `Replaces` for attended).
 
+On a connected call, **Add** takes a third number. The phone dials that number without holding or transferring the original party. When the third party answers, the phone mixes the audio locally so each person hears the other two. **Drop** removes the third party and leaves the original call up. The active call panel lists who is in the conference.
+
 Incoming calls show an in-app prompt, an OS notification, and a tray update, including while the window is hidden. Ringtone and call audio can use different output devices. Device lists follow `devicechange`.
 
 Offered audio codecs are ordered Opus, PCMU, PCMA, G.722, then `telephone-event`.
@@ -91,6 +93,8 @@ Other programs on this computer can control the running phone. Settings → Call
 | `/v1/calls/{callId}/transfer` | `{ "target": "1003", "attended": true }` | Hold and dial the consult |
 | `/v1/calls/{callId}/transfer` | `{ "complete": true }` | Complete the attended transfer |
 | `/v1/calls/{callId}/transfer` | `{ "cancel": true }` | Drop the consult and resume |
+| `/v1/calls/{callId}/conference` | `{ "number": "1003" }` | Dial a third party into the call |
+| `/v1/calls/{callId}/conference` | `{ "drop": true }` | Drop the third party and keep the original call |
 | `/v1/accounts/{accountId}/select` | none | Choose the account used for the next outbound call |
 
 A successful action returns `{ "ok": true }`. Unknown calls and accounts are `404`. The phone not being ready is `503`.
@@ -110,6 +114,7 @@ Unit tests cover SIP header rewriting, TCP framing, codec ordering, secret strip
 - `200 OK` registration against a real registrar
 - two-way audio, including carrier early media
 - hold, transfer, or DTMF against a PBX
+- a three-way mix, with the original party staying on the call and hearing the third party
 - a message-waiting `NOTIFY` from a voicemail server
 - certificate validation against a provider's TLS trunk
 
