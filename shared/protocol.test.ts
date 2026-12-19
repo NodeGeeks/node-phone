@@ -25,7 +25,7 @@ const REGISTER = [
   "",
 ].join("\r\n");
 
-test("rewrites Via and Contact for a UDP trunk and restores the original Via", () => {
+test("rewrites Via and Contact for a UDP trunk and restores the original Via and Contact", () => {
   const prepared = prepareClientMessage(REGISTER, {
     viaHost: "10.0.0.8",
     viaPort: 41234,
@@ -52,9 +52,17 @@ test("rewrites Via and Contact for a UDP trunk and restores the original Via", (
   });
   const map = new Map<string, string>();
   if (prepared.originalVia && prepared.branch) map.set(prepared.branch, prepared.originalVia);
-  const restored = prepareServerMessage(response, map);
+  const contacts = new Map<string, string[]>();
+  if (prepared.originalContacts && prepared.branch) contacts.set(prepared.branch, prepared.originalContacts);
+  const rewritten = parseSipMessage(response);
+  assert.ok(rewritten);
+  rewritten.headers = rewritten.headers.map((header) =>
+    header.name === "contact" ? { ...header, value: "<sip:1001@203.0.113.10:41234;transport=udp>;expires=300" } : header,
+  );
+  const restored = prepareServerMessage(serializeSipMessage(rewritten), map, contacts);
   assert.ok(restored);
   assert.match(restored.raw, /SIP\/2\.0\/WSS abc\.invalid;branch=z9hG4bK123/);
+  assert.match(restored.raw, /<sip:1001@abc\.invalid;transport=ws>;expires=300/);
   assert.equal(restored.statusCode, 200);
 });
 

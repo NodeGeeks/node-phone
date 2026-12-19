@@ -4,6 +4,10 @@ infra/packaged.yaml
 .aws-sam/
 out/
 out-test/
+out-e2e/
+coverage/
+.coverage-raw/
+
 dist/
 *.log
 .DS_Store

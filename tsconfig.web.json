@@ -19,5 +19,5 @@
     "types": ["vite/client"]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "shared/**/*.ts"],
-  "exclude": ["shared/**/*.test.ts"]
+  "exclude": ["shared/**/*.test.ts", "src/**/*.test.ts"]
 }

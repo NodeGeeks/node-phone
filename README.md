@@ -21,6 +21,9 @@ npm run dev
 npm run typecheck
 npm run lint
 npm test
+npm run test:unit
+npm run test:e2e
+npm run coverage
 npm run build
 npm run preview
 ```
@@ -115,16 +118,25 @@ curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
 
 Registration retries use exponential backoff. `401` / `403` / `407` stop the retry until the credentials are saved again or you press Retry. Sleep/wake uses Electron's `powerMonitor` resume event to register again.
 
+## End-to-end tests
+
+`npm test` runs the unit tests and then the Electron end-to-end suite. `npm run coverage` measures line coverage of `src/`, `electron/`, and `shared/` and fails below 70%.
+
+The suite starts local test doubles. It does not deploy a PBX, API Gateway, Lambda, or DynamoDB.
+
+- **Mock SIP PBX** in `e2e/mocks/sip-pbx.ts`. Signaling follows open SIP standards: RFC 3261 (REGISTER, INVITE, ACK, BYE, CANCEL, OPTIONS, INFO), RFC 2617 / RFC 7616 digest authentication, RFC 7118 SIP over WebSocket, RFC 3261 UDP, RFC 6665 and RFC 3842 `message-summary`, RFC 4235 dialog-info, RFC 3856 presence, and RFC 3515 REFER. Asterisk ARI publishes Swagger, but NodePhone talks SIP to the registrar, so the mock follows those SIP RFCs. Media stays between the registered user agents.
+- **Far-end phones** in Chromium, using sip.js, register as `1002`, `1003`, and `*97` and auto-answer.
+- **Mock call-records API** in `e2e/mocks/call-records-api.ts`. It accepts the phone's `POST /calls` and `PATCH /calls/{callId}` only when the request carries a valid AWS Signature Version 4 `execute-api` signature.
+
+The Electron window is driven with Playwright. Chromium fake media devices supply microphone audio. The suite covers registration (including a rejected password and UDP through the transport bridge), outbound and inbound calls, hold, mute, DTMF, local recording, conference add/drop, voicemail waiting, extension presence, signed call records, and the loopback call-control API.
+
 ## What a live trunk still has to prove
 
-Unit tests cover SIP header rewriting, TCP framing, codec ordering, secret stripping, and a loopback UDP bridge. They do not prove:
+The end-to-end suite proves registration, call setup, hold, DTMF, conference signaling, message-waiting, and presence against the mock PBX. It does not prove:
 
-- `200 OK` registration against a real registrar
-- two-way audio, including carrier early media
-- hold, transfer, or DTMF against a PBX
-- a three-way mix, with the original party staying on the call and hearing the third party
-- a message-waiting `NOTIFY` from a voicemail server
-- busy-lamp `SUBSCRIBE` against a PBX that implements `dialog` or `presence`
+- two-way audio on a real network, including carrier early media
+- hold, transfer, or DTMF against a specific vendor PBX
+- a three-way mix that a far-end person can hear
 - certificate validation against a provider's TLS trunk
 
 Those need a SIP server. Point an account at one and confirm the registration lamp and a test call. A local registrar for that check is in [`lab/README.md`](lab/README.md).

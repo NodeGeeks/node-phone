@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { spawn } from "node:child_process";
 import { globSync, mkdirSync } from "node:fs";
 
-const entryPoints = globSync(["shared/**/*.test.ts", "electron/**/*.test.ts"]);
+const entryPoints = globSync(["shared/**/*.test.ts", "electron/**/*.test.ts", "src/**/*.test.ts"]);
 mkdirSync("out-test", { recursive: true });
 await build({
   entryPoints,

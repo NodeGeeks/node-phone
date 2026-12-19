@@ -39,6 +39,7 @@ export class SipTransportBridge {
   private stream?: net.Socket;
   private streamBuffer = new Uint8Array();
   private viaByBranch = new Map<string, string>();
+  private contactByBranch = new Map<string, string[]>();
   private sourceByBranch = new Map<string, Endpoint>();
   private keepaliveBranches = new Set<string>();
   private keepaliveTimer?: NodeJS.Timeout;
@@ -98,6 +99,7 @@ export class SipTransportBridge {
     this.stream?.destroy();
     this.stream = undefined;
     this.viaByBranch.clear();
+    this.contactByBranch.clear();
     this.sourceByBranch.clear();
     this.keepaliveBranches.clear();
   }
@@ -182,6 +184,9 @@ export class SipTransportBridge {
       if (prepared.isRequest && prepared.branch && prepared.originalVia) {
         this.remember(this.viaByBranch, prepared.branch, prepared.originalVia);
       }
+      if (prepared.isRequest && prepared.branch && prepared.originalContacts) {
+        this.remember(this.contactByBranch, prepared.branch, prepared.originalContacts);
+      }
       const parsed = parseSipMessage(prepared.raw);
       if (!parsed) return;
       const destination = prepared.isRequest
@@ -216,10 +221,11 @@ export class SipTransportBridge {
       return;
     }
     if (parsed.isRequest && branch) this.remember(this.sourceByBranch, branch, source);
-    const prepared = prepareServerMessage(raw, this.viaByBranch);
+    const prepared = prepareServerMessage(raw, this.viaByBranch, this.contactByBranch);
     if (!prepared) return;
     if (!prepared.isRequest && prepared.branch && (prepared.statusCode ?? 0) >= 200) {
       this.viaByBranch.delete(prepared.branch);
+      this.contactByBranch.delete(prepared.branch);
     }
     this.note(`<- ${parsed.method ?? parsed.statusCode} from ${source.host}:${source.port}`);
     this.sendToClient(prepared.raw);
