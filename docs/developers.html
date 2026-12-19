@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NodePhone call-control bridge</title>
+    <meta
+      name="description"
+      content="Best practices for a local bridge between NodePhone’s call-control API on 127.0.0.1:4738 and your own API or PBX."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <strong>NodePhone</strong>
+        <span>SIP softphone</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+      <nav class="site-nav" id="site-nav">
+        <a href="index.html">Showcase</a>
+        <a href="tutorial.html">Tutorial</a>
+        <a href="developers.html" aria-current="page">Developers</a>
+      </nav>
+    </header>
+
+    <main id="main" class="wrap doc">
+      <nav class="toc" aria-label="Developer sections">
+        <a href="#roles">Two different links</a>
+        <a href="#shape">Bridge shape</a>
+        <a href="#security">Security rules</a>
+        <a href="#api">Call-control API</a>
+        <a href="#events">State and events</a>
+        <a href="#practices">Bridge practices</a>
+        <a href="#pbx">Your PBX</a>
+        <a href="#records">Your call-records API</a>
+        <a href="#errors">Errors</a>
+        <a href="#example">Example loop</a>
+      </nav>
+
+      <article class="prose">
+        <p class="kicker">Developers</p>
+        <h1>Bridge NodePhone to your API or PBX</h1>
+        <p class="lede">
+          NodePhone already speaks SIP to the registrar. The local call-control API lets another program on the same computer
+          place and control those SIP calls. A bridge sits between that loopback API and the API or PBX you already run.
+        </p>
+        <div class="warn">
+          These notes describe the phone as it ships. They do not invent a production PBX, and they do not deploy a call-records backend.
+          Point NodePhone at your registrar, and point your bridge at APIs you operate.
+        </div>
+
+        <h2 id="roles">1. Keep the two links separate</h2>
+        <table>
+          <thead>
+            <tr><th>Link</th><th>Who talks</th><th>Purpose</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>SIP registration and media</td>
+              <td>NodePhone ↔ your SIP server</td>
+              <td>REGISTER, INVITE, hold, transfer, DTMF, voicemail, presence. Configured on the account form.</td>
+            </tr>
+            <tr>
+              <td>Call control</td>
+              <td>Your local program ↔ <code>http://127.0.0.1:4738</code></td>
+              <td>Dial, answer, hang up, and read live phone state over HTTP.</td>
+            </tr>
+            <tr>
+              <td>Call records</td>
+              <td>NodePhone → your HTTPS API</td>
+              <td>Optional signed <code>POST /calls</code> and <code>PATCH /calls/{callId}</code>. Independent of call control.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          Do not replace SIP registration with HTTP. If the account is not registered, dial from the call-control API still depends on the phone’s SIP stack.
+          Do not treat call control as a PBX management API. It controls this desktop phone only.
+        </p>
+
+        <h2 id="shape">2. Run the bridge on the same computer</h2>
+        <p>The listener binds to <code>127.0.0.1</code>. A process on another host cannot reach it, and that is intentional.</p>
+        <ol>
+          <li>Install and register NodePhone on the agent’s desktop. See the <a href="tutorial.html">tutorial</a>.</li>
+          <li>Enable Settings → Call control. Copy the bearer token into the bridge’s secret store.</li>
+          <li>Run the bridge as a local process on that same desktop.</li>
+          <li>Let the bridge talk outward to your API, or inward from a PBX event source you already have, then translate those events into call-control requests.</li>
+        </ol>
+        <pre><code>Your API or PBX events
+        │
+        ▼
+ local bridge  ──HTTP──►  127.0.0.1:4738  ──SIP──►  your registrar
+ (same machine)            NodePhone</code></pre>
+        <p>
+          If your API lives in the cloud, the desktop bridge is the only hop that holds the NodePhone token.
+          Your cloud API should talk to the bridge, not to port 4738.
+        </p>
+
+        <h2 id="security">3. Security rules the phone already enforces</h2>
+        <ul>
+          <li>Every request needs <code>Authorization: Bearer &lt;token&gt;</code>.</li>
+          <li><code>Host</code> must be loopback: <code>127.0.0.1</code>, <code>localhost</code>, or <code>[::1]</code>, with an optional port.</li>
+          <li>Any request that carries a browser <code>Origin</code> is rejected with <code>403</code>. Do not call this API from a web page.</li>
+          <li>The token is created when call control is first enabled and stored with the OS credential store.</li>
+          <li><strong>New token</strong> replaces it immediately. The previous token stops working.</li>
+          <li>POST bodies must be <code>application/json</code> and at most 8192 bytes.</li>
+        </ul>
+        <p>Your bridge should add these practices on top of those checks:</p>
+        <ul>
+          <li>Keep the token out of source, logs, crash reports, and browser storage.</li>
+          <li>Send <code>Host: 127.0.0.1:4738</code> (or the port you configured). Do not set <code>Origin</code>.</li>
+          <li>Do not reverse-proxy port 4738 onto a LAN or public address.</li>
+          <li>Do not put the token in a query string.</li>
+          <li>Treat call IDs as secrets of a sort: they identify live sessions on this phone.</li>
+        </ul>
+
+        <h2 id="api">4. Call-control routes</h2>
+        <p>
+          Default base URL: <code>http://127.0.0.1:4738</code>.
+          <code>GET /v1/phone</code> returns registered accounts and live calls.
+          <code>GET /v1/events</code> is a server-sent stream of that same snapshot.
+          Other routes are <code>POST</code>.
+        </p>
+        <table>
+          <thead>
+            <tr><th>Path</th><th>Body</th><th>Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>/v1/calls</code></td><td><code>{ "number": "1002", "accountId": "optional" }</code></td><td>Dial. <code>201</code> and <code>{ "callId" }</code>.</td></tr>
+            <tr><td><code>/v1/calls/{callId}/answer</code></td><td>none</td><td>Answer</td></tr>
+            <tr><td><code>/v1/calls/{callId}/decline</code></td><td>none</td><td>Decline</td></tr>
+            <tr><td><code>/v1/calls/{callId}/ignore</code></td><td>none</td><td>Silence the incoming prompt</td></tr>
+            <tr><td><code>/v1/calls/{callId}/hangup</code></td><td>none</td><td>Hang up or cancel</td></tr>
+            <tr><td><code>/v1/calls/{callId}/hold</code></td><td>none</td><td>Hold</td></tr>
+            <tr><td><code>/v1/calls/{callId}/resume</code></td><td>none</td><td>Resume</td></tr>
+            <tr><td><code>/v1/calls/{callId}/mute</code></td><td><code>{ "muted": true }</code></td><td>Mute or unmute</td></tr>
+            <tr><td><code>/v1/calls/{callId}/dtmf</code></td><td><code>{ "tones": "12#" }</code></td><td>Send DTMF. Tones are <code>0-9</code>, <code>*</code>, <code>#</code>, or <code>A-D</code>.</td></tr>
+            <tr><td><code>/v1/calls/{callId}/transfer</code></td><td><code>{ "target": "1003" }</code></td><td>Blind transfer</td></tr>
+            <tr><td><code>/v1/calls/{callId}/transfer</code></td><td><code>{ "target": "1003", "attended": true }</code></td><td>Hold and dial the consult</td></tr>
+            <tr><td><code>/v1/calls/{callId}/transfer</code></td><td><code>{ "complete": true }</code></td><td>Complete the attended transfer</td></tr>
+            <tr><td><code>/v1/calls/{callId}/transfer</code></td><td><code>{ "cancel": true }</code></td><td>Drop the consult and resume</td></tr>
+            <tr><td><code>/v1/calls/{callId}/conference</code></td><td><code>{ "number": "1003" }</code></td><td>Dial a third party into the call</td></tr>
+            <tr><td><code>/v1/calls/{callId}/conference</code></td><td><code>{ "drop": true }</code></td><td>Drop the third party and keep the original call</td></tr>
+            <tr><td><code>/v1/accounts/{accountId}/select</code></td><td>none</td><td>Choose the account used for the next outbound call</td></tr>
+          </tbody>
+        </table>
+        <p>
+          A successful action returns <code>{ "ok": true }</code>.
+          Unknown JSON keys are rejected. Transfer needs exactly one of blind target, attended target, complete, or cancel.
+          Conference needs a number or <code>drop</code>, not both.
+        </p>
+        <pre><code>curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4738/v1/phone
+curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  -d '{"number":"1002"}' http://127.0.0.1:4738/v1/calls</code></pre>
+
+        <h2 id="events">5. Prefer the event stream</h2>
+        <p>
+          Polling <code>GET /v1/phone</code> works for a health check. A bridge that answers, transfers, or reports state should subscribe to
+          <code>GET /v1/events</code>.
+        </p>
+        <ul>
+          <li>The stream is <code>text/event-stream</code>. The server writes <code>: open</code>, then <code>event: phone</code> frames, and a comment ping every 15 seconds.</li>
+          <li>At most eight listeners can attach. A ninth gets <code>429</code>.</li>
+          <li>If the phone has not reported state yet, <code>GET /v1/phone</code> returns <code>503</code>.</li>
+          <li>Reconnect with backoff after sleep, app restart, or token rotation.</li>
+        </ul>
+        <p>Each snapshot looks like this:</p>
+        <pre><code>{
+  "ready": true,
+  "activeAccountId": "…",
+  "accounts": [
+    {
+      "id": "…",
+      "displayName": "Agent",
+      "username": "1001",
+      "domain": "127.0.0.1",
+      "enabled": true,
+      "line": { "state": "registered", "detail": "Registered · UDP" }
+    }
+  ],
+  "calls": [
+    {
+      "id": "…",
+      "accountId": "…",
+      "accountLabel": "1001@127.0.0.1",
+      "direction": "incoming",
+      "phase": "ringing",
+      "remoteNumber": "1002",
+      "remoteName": "",
+      "startedAt": 0,
+      "muted": false,
+      "held": false,
+      "earlyMedia": false,
+      "ignored": false
+    }
+  ]
+}</code></pre>
+        <p>
+          Account line states are <code>unregistered</code>, <code>registering</code>, <code>registered</code>, and <code>auth-failed</code>.
+          Call phases are <code>idle</code>, <code>ringing</code>, <code>connecting</code>, <code>connected</code>, and <code>held</code>.
+          Use <code>call.id</code> from this snapshot for later POSTs. Do not invent call IDs.
+        </p>
+
+        <h2 id="practices">6. Best practices for the bridge</h2>
+        <ol>
+          <li><strong>Wait until <code>ready</code> is true</strong> and the chosen account line is <code>registered</code> before dialing.</li>
+          <li><strong>Map your commands onto one route.</strong> A click-to-call from your API becomes <code>POST /v1/calls</code>. An answer button becomes <code>POST /v1/calls/{callId}/answer</code>.</li>
+          <li><strong>Drive attended transfer as three calls, not one.</strong> Start with <code>attended: true</code>, wait until the consult is connected, then <code>complete</code> or <code>cancel</code>.</li>
+          <li><strong>Treat conference as a local mix.</strong> Add dials a third party without holding the original call. Drop removes only the third party.</li>
+          <li><strong>Serialize actions per call.</strong> The phone returns <code>400</code> with a message when a command cannot run in the current phase.</li>
+          <li><strong>Refresh IDs from events after every change.</strong> Hangup, transfer, and conference drop calls from the snapshot.</li>
+          <li><strong>Select the outbound account explicitly</strong> when more than one account is registered.</li>
+          <li><strong>Time out HTTP requests.</strong> The phone’s request timeout is 10 seconds.</li>
+          <li><strong>Make dial idempotent on your side.</strong> NodePhone returns a new <code>callId</code> for each accepted dial. Store that id before you send follow-up commands.</li>
+          <li><strong>Fail closed on auth errors.</strong> A <code>401</code> means the token is missing, wrong, or rotated. Stop retrying until an operator pastes the new token.</li>
+        </ol>
+
+        <h2 id="pbx">7. Bridging to your PBX</h2>
+        <p>
+          NodePhone registers to the PBX as a SIP user. The bridge does not log into the PBX as a second softphone unless you choose to build that separately.
+        </p>
+        <ul>
+          <li>Keep using the account form for registrar, transport, and credentials. UDP, TCP, and TLS need no extra proxy process.</li>
+          <li>If your PBX can emit events (queue member ringing, click-to-call, supervisor barge), have the local bridge translate those events into call-control POSTs.</li>
+          <li>If your PBX can accept HTTP from the desktop, the bridge can POST phone snapshots or call outcomes to that endpoint. That is your API, not NodePhone’s.</li>
+          <li>Presence and message-waiting still depend on the PBX accepting SIP SUBSCRIBE or NOTIFY. Call control does not replace those subscriptions.</li>
+          <li>Queue identity on call records comes from SIP headers on the INVITE, such as <code>X-Queue-Name</code> and <code>X-Queue-Extension</code>, when the PBX sends them.</li>
+        </ul>
+        <div class="note">
+          The repository lab Asterisk is a loopback test registrar. Use it to prove REGISTER and a test call.
+          It is not a model of a production PBX, and this documentation does not add one.
+        </div>
+
+        <h2 id="records">8. Bridging to your call-records API</h2>
+        <p>
+          Call records are written by NodePhone itself when Settings → Call records, or the matching environment variables, are complete.
+          A bridge does not need to scrape local history to create those records.
+        </p>
+        <ul>
+          <li>Your API must accept <code>POST /calls</code> and <code>PATCH /calls/{callId}</code> with AWS Signature Version 4 for <code>execute-api</code>.</li>
+          <li>A missing configuration or a failed write does not fail the phone call. Local history is unchanged.</li>
+          <li><code>extension</code> is the registered SIP user. Keep <code>queueName</code> and <code>queueExtension</code> as separate fields.</li>
+          <li>The phone patches measured <code>ringSeconds</code>, <code>talkSeconds</code>, <code>holdSeconds</code>, <code>muteSeconds</code>, and <code>earlyMediaSeconds</code>. It does not send a duration it did not measure. <code>durationSeconds</code> is left for the API.</li>
+        </ul>
+        <p>
+          Use call control when another program must <em>drive</em> the phone.
+          Use call records when another system must <em>store</em> what the phone already did.
+          Many desks need both, on two different channels.
+        </p>
+
+        <h2 id="errors">9. Status codes</h2>
+        <table>
+          <thead>
+            <tr><th>Status</th><th>Meaning</th><th>Bridge response</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>200</code></td><td>Action or snapshot succeeded</td><td>Continue</td></tr>
+            <tr><td><code>201</code></td><td>Dial accepted, body has <code>callId</code></td><td>Store the id</td></tr>
+            <tr><td><code>400</code></td><td>Bad body, unknown keys, or the phone could not complete the action</td><td>Fix the command; do not retry blindly</td></tr>
+            <tr><td><code>401</code></td><td>Missing or rejected bearer token, or call control has no token</td><td>Stop and refresh the token</td></tr>
+            <tr><td><code>403</code></td><td>Browser <code>Origin</code> present, or Host is not loopback</td><td>Fix the client; do not proxy</td></tr>
+            <tr><td><code>404</code></td><td>Unknown route, call, or account</td><td>Reload state from <code>/v1/phone</code></td></tr>
+            <tr><td><code>405</code></td><td>GET used on a POST route, or the reverse</td><td>Fix the method</td></tr>
+            <tr><td><code>413</code></td><td>Body larger than 8192 bytes</td><td>Shrink the payload</td></tr>
+            <tr><td><code>429</code></td><td>Too many event listeners</td><td>Share one SSE connection</td></tr>
+            <tr><td><code>503</code></td><td>Phone not ready, or state not reported yet</td><td>Retry with backoff</td></tr>
+          </tbody>
+        </table>
+        <p>Error bodies are JSON: <code>{ "error": "…" }</code>.</p>
+
+        <h2 id="example">10. Example loop</h2>
+        <p>
+          This sketch is a local process. It reads the token from the environment, listens for ringing calls, and leaves SIP registration to NodePhone.
+          Replace the <code>notifyYourApi</code> stub with a call to the API you already run.
+        </p>
+        <pre><code>const base = "http://127.0.0.1:4738";
+const token = process.env.NODEPHONE_CALL_CONTROL_TOKEN;
+
+async function phone(path, init = {}) {
+  const response = await fetch(base + path, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Host: "127.0.0.1:4738",
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      ...init.headers,
+    },
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(`${response.status} ${body.error}`);
+  return body;
+}
+
+async function listen() {
+  const response = await fetch(base + "/v1/events", {
+    headers: { Authorization: `Bearer ${token}`, Host: "127.0.0.1:4738" },
+  });
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+    for (const frame of frames) {
+      const line = frame.split("\n").find((item) => item.startsWith("data: "));
+      if (!line) continue;
+      const state = JSON.parse(line.slice(6));
+      await notifyYourApi(state);
+      const ringing = state.calls.find((call) => call.direction === "incoming" && call.phase === "ringing" && !call.ignored);
+      if (ringing && state.ready) {
+        // Decide in your API whether this desktop should answer.
+      }
+    }
+  }
+}
+
+async function dial(number) {
+  return phone("/v1/calls", { method: "POST", body: JSON.stringify({ number }) });
+}</code></pre>
+        <p>
+          Node’s <code>fetch</code> may not let you override <code>Host</code>. If the request fails the loopback check, use <code>http.request</code> and set the header yourself.
+          Never run this example in a browser.
+        </p>
+        <p><a href="tutorial.html">Back to the configuration tutorial</a></p>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        Call-control documentation for the loopback API on 127.0.0.1:4738.
+        NodePhone remains the SIP user agent toward your registrar.
+      </div>
+    </footer>
+    <script src="site.js"></script>
+  </body>
+</html>

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Configure NodePhone</title>
+    <meta
+      name="description"
+      content="Walk through NodePhone installation, SIP registration, transports, audio, call records, and the local call-control API."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <strong>NodePhone</strong>
+        <span>SIP softphone</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+      <nav class="site-nav" id="site-nav">
+        <a href="index.html">Showcase</a>
+        <a href="tutorial.html" aria-current="page">Tutorial</a>
+        <a href="developers.html">Developers</a>
+      </nav>
+    </header>
+
+    <main id="main" class="wrap doc">
+      <nav class="toc" aria-label="Tutorial sections">
+        <a href="#install">Install and run</a>
+        <a href="#account">Add a SIP account</a>
+        <a href="#transports">Choose a transport</a>
+        <a href="#register">Confirm registration</a>
+        <a href="#audio">Audio devices</a>
+        <a href="#call">Place a test call</a>
+        <a href="#lab">Optional local lab</a>
+        <a href="#records">Call records</a>
+        <a href="#control">Call control</a>
+        <a href="#more">Voicemail and presence</a>
+      </nav>
+
+      <article class="prose">
+        <p class="kicker">Tutorial</p>
+        <h1>Configure NodePhone</h1>
+        <p class="lede">
+          This walkthrough follows the Settings screens in the app and the repository README.
+          Use credentials from the SIP server you already operate. This site does not provide a production PBX.
+        </p>
+
+        <h2 id="install">1. Install and run</h2>
+        <p>From the repository root:</p>
+        <pre><code>npm install
+npm run dev</code></pre>
+        <p>
+          On Linux, <code>dev</code> and <code>preview</code> start a session bus when
+          <code>DBUS_SESSION_BUS_ADDRESS</code> is missing or <code>autolaunch:</code>.
+          The sandbox stays on. <code>npm run preview</code> launches the production build.
+          On a machine without a display, run preview under <code>xvfb-run</code>.
+        </p>
+        <p>Other useful scripts: <code>npm run typecheck</code>, <code>npm run lint</code>, <code>npm test</code>, <code>npm run build</code>.</p>
+
+        <h2 id="account">2. Add a SIP account</h2>
+        <p>Open <strong>Settings</strong>, then <strong>Add</strong> under Accounts. Username and SIP domain are required. A password is required for a new account.</p>
+        <table>
+          <thead>
+            <tr><th>Field</th><th>What to enter</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Display name</td><td>Shown in the account picker. Optional.</td></tr>
+            <tr><td>SIP username</td><td>The extension or trunk user, for example <code>1001</code>.</td></tr>
+            <tr><td>Authorization ID</td><td>Leave empty to use the SIP username. Fill it when the registrar’s auth user differs.</td></tr>
+            <tr><td>Password</td><td>Stored with Electron <code>safeStorage</code>, not in the settings file. Leave blank later to keep the saved password.</td></tr>
+            <tr><td>SIP domain</td><td>Registrar host, for example <code>pbx.example.com</code> or <code>127.0.0.1</code>.</td></tr>
+            <tr><td>Voicemail number</td><td>Starts as <code>*97</code>. Clear it to keep the waiting indicator without dialing.</td></tr>
+            <tr><td>Outbound proxy</td><td>Optional host or <code>host:port</code> for an SBC or trunk.</td></tr>
+            <tr><td>Transport</td><td>UDP, TCP, TLS, WS, or WSS. See the next section.</td></tr>
+            <tr><td>Registration expiry</td><td>Default <code>300</code> seconds. Allowed range is 60 to 86400.</td></tr>
+            <tr><td>STUN servers</td><td>Default <code>stun:stun.l.google.com:19302</code>. One URI per line.</td></tr>
+            <tr><td>TURN URLs, username, credential</td><td>Optional. The credential is stored with the SIP password.</td></tr>
+          </tbody>
+        </table>
+        <div class="note">
+          If Linux has no secret service, Electron’s <code>basic_text</code> backend is used.
+          That store is still ciphertext. The settings screen says so when the OS keychain is unavailable.
+        </div>
+        <p>The phone allows up to twenty accounts. Use the header picker to choose the outbound account.</p>
+        <p><img src="images/accounts.png" alt="Settings tab with Accounts and audio device pickers" /></p>
+
+        <h2 id="transports">3. Choose a transport</h2>
+        <table>
+          <thead>
+            <tr><th>Transport</th><th>Default port</th><th>How NodePhone connects</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>WSS</td>
+              <td>443</td>
+              <td>sip.js connects to the WebSocket URL. If that field is empty, the phone builds <code>wss://host:port</code> from the domain or outbound proxy.</td>
+            </tr>
+            <tr>
+              <td>WS</td>
+              <td>80</td>
+              <td>Same as WSS, with <code>ws://</code>. The URL must start with <code>ws://</code> or <code>wss://</code> when you type one.</td>
+            </tr>
+            <tr>
+              <td>UDP</td>
+              <td>5060</td>
+              <td>Leave the WebSocket URL empty. The app starts a loopback WebSocket and forwards datagrams. Large WebRTC offers are more reliable over TCP or TLS.</td>
+            </tr>
+            <tr>
+              <td>TCP</td>
+              <td>5060</td>
+              <td>Same local bridge as UDP, over a TCP connection to the registrar.</td>
+            </tr>
+            <tr>
+              <td>TLS</td>
+              <td>5061</td>
+              <td>Same local bridge, with TLS. <strong>Verify TLS certificate</strong> starts on. Turn it off only for a lab certificate you already trust by other means.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          For UDP, TCP, and TLS, no external proxy is required. The main process rewrites Via and Contact, forwards the message to the trunk,
+          and maps responses back so sip.js can match the transaction.
+        </p>
+        <p>
+          Signaling uses the outbound proxy when that field is set, otherwise the SIP domain.
+          A host without a port uses the default for the chosen transport.
+        </p>
+
+        <h2 id="register">4. Confirm registration</h2>
+        <p>
+          Save the account and leave it On. The header lamp and the account line report
+          <code>Registered</code>, <code>Registering...</code>, <code>Unregistered</code>, or an auth failure.
+          A registered UDP account reads <code>Registered · UDP</code>.
+        </p>
+        <p>
+          Registration retries use exponential backoff.
+          <code>401</code>, <code>403</code>, and <code>407</code> stop the retry until the credentials are saved again or you press <strong>Retry registration</strong>.
+          Sleep and wake use Electron’s <code>powerMonitor</code> resume event to register again.
+        </p>
+
+        <h2 id="audio">5. Audio devices</h2>
+        <p>
+          On Settings, pick Microphone, Call audio, and Ringer independently.
+          Use <strong>Mic meter</strong> and <strong>Play speaker test</strong> before the first call.
+          USB and Bluetooth devices appear when they are plugged in. Calls use echo cancellation, noise suppression, and automatic gain.
+        </p>
+        <p><img src="images/audio.png" alt="Audio settings for microphone, call audio, and ringer" /></p>
+
+        <h2 id="call">6. Place a test call</h2>
+        <ol>
+          <li>Confirm the registration lamp is green.</li>
+          <li>On Phone, type a number or SIP URI and press the call button.</li>
+          <li>On a connected call you can mute, hold, send DTMF, transfer, or add a third party.</li>
+        </ol>
+        <p>
+          Outbound calls attach remote audio on <code>183 Session Progress</code> so early media can play before <code>200 OK</code>.
+          Offered codecs are ordered Opus, PCMU, PCMA, G.722, then <code>telephone-event</code>.
+        </p>
+        <p>
+          Incoming calls show an in-app prompt, an OS notification, and a tray update, including while the window is hidden.
+        </p>
+        <div class="warn">
+          The automated tests use a mock SIP PBX. They do not prove two-way audio on a real network, vendor hold or transfer,
+          a far-end three-way mix, or certificate validation against a provider TLS trunk.
+          Point an account at your SIP server and confirm the lamp and a test call.
+        </div>
+
+        <h2 id="lab">7. Optional local lab</h2>
+        <p>
+          The repository includes a Docker Compose Asterisk registrar for a check on this machine.
+          It is a test registrar only. It does not deploy a call-records stack.
+        </p>
+        <pre><code>docker compose -f lab/docker-compose.yml up</code></pre>
+        <p>Asterisk listens on <code>127.0.0.1</code> UDP port <code>5060</code>. Lab accounts from <code>lab/README.md</code>:</p>
+        <table>
+          <thead>
+            <tr><th>Username</th><th>Password</th><th>Role</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>1001</code></td><td><code>lab-1001</code></td><td>Agent for the Lab Support queue</td></tr>
+            <tr><td><code>1002</code></td><td><code>lab-1002</code></td><td>Second phone</td></tr>
+          </tbody>
+        </table>
+        <p>Point NodePhone at the lab with:</p>
+        <table>
+          <thead>
+            <tr><th>Field</th><th>Value</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>SIP username</td><td><code>1001</code> or <code>1002</code></td></tr>
+            <tr><td>Authorization ID</td><td>empty</td></tr>
+            <tr><td>Password</td><td>the lab password above</td></tr>
+            <tr><td>SIP domain</td><td><code>127.0.0.1</code></td></tr>
+            <tr><td>Outbound proxy</td><td>empty</td></tr>
+            <tr><td>Transport</td><td>UDP</td></tr>
+            <tr><td>WebSocket URL</td><td>empty</td></tr>
+          </tbody>
+        </table>
+        <p>
+          Register both accounts to call <code>1002</code> from <code>1001</code>.
+          To receive a queue call, register <code>1001</code> and dial <code>8000</code> from <code>1002</code>.
+          The lab queue name is Lab Support. Codecs on the lab are PCMU, PCMA, and G.722.
+        </p>
+        <p>Stop a detached lab with <code>docker compose -f lab/docker-compose.yml down</code>.</p>
+
+        <h2 id="records">8. Call records (optional)</h2>
+        <p>
+          Local history always stays on this computer. Remote records are optional.
+          When a call starts, NodePhone can <code>POST /calls</code> and then <code>PATCH /calls/{callId}</code> as the call changes state.
+          If the API is not configured, the remote write is skipped and the call still completes.
+        </p>
+        <p>
+          Fill Settings → Call records only if you already have an API that accepts those routes.
+          This tutorial does not create or deploy that backend.
+        </p>
+        <p><img src="images/call-records.png" alt="Call records settings form" /></p>
+        <table>
+          <thead>
+            <tr><th>Setting</th><th>Environment fallback when the setting is blank</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>API base URL</td><td><code>NODEPHONE_CALLS_API_URL</code></td></tr>
+            <tr><td>Region</td><td><code>NODEPHONE_CALLS_REGION</code>, then <code>AWS_REGION</code>, then <code>AWS_DEFAULT_REGION</code></td></tr>
+            <tr><td>Access key ID</td><td><code>NODEPHONE_CALLS_ACCESS_KEY_ID</code>, then <code>AWS_ACCESS_KEY_ID</code></td></tr>
+            <tr><td>Secret access key</td><td><code>NODEPHONE_CALLS_SECRET_ACCESS_KEY</code>, then <code>AWS_SECRET_ACCESS_KEY</code></td></tr>
+            <tr><td>Session token</td><td><code>NODEPHONE_CALLS_SESSION_TOKEN</code>, then <code>AWS_SESSION_TOKEN</code></td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li>A saved setting wins over the environment.</li>
+          <li>The base URL is the API root, for example <code>https://abc123.execute-api.us-west-2.amazonaws.com</code>.</li>
+          <li>If the region is blank and the host is an <code>execute-api</code> hostname, the region is taken from that host.</li>
+          <li>Requests are signed with AWS Signature Version 4 for <code>execute-api</code>. Signing secrets are not written to the log.</li>
+          <li>Secret access keys use the same OS credential store as SIP passwords. Leave a secret field blank to keep the saved value.</li>
+        </ul>
+        <p>
+          <code>extension</code> on the record is the registered SIP user.
+          <code>queueName</code> and <code>queueExtension</code> stay separate.
+          A new call is <code>ringing</code>. Answer, including hold, stays <code>answered</code>.
+          An unanswered end is <code>missed</code>, a SIP error or timeout is <code>failed</code>, and <code>REFER</code> is <code>transferred</code>.
+        </p>
+
+        <h2 id="control">9. Call control (optional)</h2>
+        <p>
+          Settings → Call control turns on an HTTP server bound to <code>127.0.0.1</code>.
+          The default port is <code>4738</code>. Allowed ports are 1024 through 65535.
+        </p>
+        <p><img src="images/call-control.png" alt="Call control settings with port 4738" /></p>
+        <ol>
+          <li>Check <strong>Enable call control</strong> and save. A token is created the first time you enable the API.</li>
+          <li>Press <strong>Show token</strong> and paste it into the other program on this computer.</li>
+          <li>Confirm with <code>GET /v1/phone</code>. Every request needs <code>Authorization: Bearer &lt;token&gt;</code> and a loopback <code>Host</code>.</li>
+        </ol>
+        <pre><code>curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4738/v1/phone
+curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  -d '{"number":"1002"}' http://127.0.0.1:4738/v1/calls</code></pre>
+        <p>
+          A request that carries a browser <code>Origin</code> is rejected.
+          <strong>New token</strong> replaces the token immediately. Update the other program after you rotate it.
+        </p>
+        <p>The next page covers how to build that other program as a bridge to your own API or PBX.</p>
+        <p><a class="button primary" href="developers.html">Developer documentation</a></p>
+
+        <h2 id="more">10. Voicemail and presence</h2>
+        <p>
+          After an account registers, NodePhone subscribes to SIP <code>message-summary</code> and also accepts an unsolicited message-waiting <code>NOTIFY</code>.
+          Call on the waiting indicator, or Voicemail on the dial pad, dials the account’s voicemail number.
+        </p>
+        <p>
+          The Phone tab has an Extensions list. Add extensions to watch for the account selected in the header.
+          While that account is registered, the phone sends <code>SUBSCRIBE</code> for the <code>dialog</code> event, then <code>presence</code> if dialog is rejected.
+          Each row shows Idle, Ringing, On a call, or Unknown. A live PBX still has to accept the subscription.
+        </p>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        Configuration tutorial based on the NodePhone app and README.
+        The local lab is a test registrar. It is not a production PBX.
+      </div>
+    </footer>
+    <script src="site.js"></script>
+  </body>
+</html>
