@@ -135,10 +135,11 @@ export async function registerAccount(
 declare global {
   interface Window {
     farEnd: {
-      start(options: { wsUrl: string; user: string; password: string; domain: string; autoAnswer?: boolean }): Promise<void>;
+      start(options: { wsUrl: string; user: string; password: string; domain: string; autoAnswer?: boolean; earlyMedia?: boolean; answerDelayMs?: number }): Promise<void>;
       dial(target: string): Promise<void>;
       hangup(): Promise<void>;
       answer(): Promise<void>;
+      earlyMedia(): Promise<void>;
       state(): string;
     };
   }
