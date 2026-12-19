@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 export default defineConfig({
   main: {
     build: {
+      sourcemap: true,
       lib: {
         entry: resolve("electron/main.ts"),
       },
@@ -13,6 +14,7 @@ export default defineConfig({
   },
   preload: {
     build: {
+      sourcemap: true,
       lib: {
         entry: resolve("electron/preload.ts"),
         formats: ["cjs"],
@@ -29,6 +31,7 @@ export default defineConfig({
     root: resolve("."),
     plugins: [react(), tailwindcss()],
     build: {
+      sourcemap: true,
       rolldownOptions: {
         input: resolve("index.html"),
       },

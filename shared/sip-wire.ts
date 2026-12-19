@@ -37,6 +37,7 @@ export interface PreparedClientMessage {
   isRequest: boolean;
   branch?: string;
   originalVia?: string;
+  originalContacts?: string[];
 }
 
 export interface PreparedServerMessage {
@@ -257,18 +258,21 @@ export function prepareClientMessage(raw: string, target: AdvertiseTarget): Prep
     originalVia = rewriteTopVia(message, proto, target.viaHost, target.viaPort) ?? undefined;
     branch = topViaBranch(message);
   }
+  const originalContacts = message.headers.filter((header) => header.name === "contact").map((header) => header.value);
   rewriteContacts(message, target.contactHost, target.contactPort, target.transport);
   return {
     raw: serializeSipMessage(message),
     isRequest: message.isRequest,
     branch,
     originalVia,
+    originalContacts: originalContacts.length > 0 ? originalContacts : undefined,
   };
 }
 
 export function prepareServerMessage(
   raw: string,
   originalViaByBranch: ReadonlyMap<string, string>,
+  originalContactsByBranch: ReadonlyMap<string, string[]> = new Map(),
 ): PreparedServerMessage | null {
   const message = parseSipMessage(raw);
   if (!message) return null;
@@ -276,6 +280,8 @@ export function prepareServerMessage(
   if (!message.isRequest && branch) {
     const original = originalViaByBranch.get(branch);
     if (original) restoreTopVia(message, original);
+    const contacts = originalContactsByBranch.get(branch);
+    if (contacts && cseqMethod(message) === "REGISTER") restoreContacts(message, contacts);
   }
   return {
     raw: serializeSipMessage(message),
@@ -283,6 +289,28 @@ export function prepareServerMessage(
     branch,
     statusCode: message.statusCode,
   };
+}
+
+function cseqMethod(message: ParsedSipMessage): string {
+  const cseq = headerValue(message.headers, "cseq") ?? "";
+  return cseq.split(/\s+/)[1]?.toUpperCase() ?? "";
+}
+
+function restoreContacts(message: ParsedSipMessage, originals: string[]): void {
+  const contacts = message.headers.filter((header) => header.name === "contact");
+  if (contacts.length === 0) {
+    for (const value of originals) {
+      message.headers.push({ name: "contact", rawName: "Contact", value });
+    }
+    return;
+  }
+  contacts.forEach((header, index) => {
+    const original = originals[index] ?? originals[0];
+    if (!original) return;
+    const expires = /;\s*expires=\d+/i.exec(header.value)?.[0] ?? "";
+    header.value = expires && !/;\s*expires=/i.test(original) ? `${original}${expires}` : original;
+    header.rawName = "Contact";
+  });
 }
 
 export function firstRouteHop(message: ParsedSipMessage, fallbackPort: number): Endpoint | null {
