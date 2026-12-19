@@ -13,6 +13,20 @@ A desktop SIP softphone for RFC 3261 servers, IP-PBXs, and SIP trunks. It regist
 
 The renderer is isolated: `contextIsolation` is on, `nodeIntegration` is off, and the preload script exposes `window.sipDesktop`.
 
+## Documentation site
+
+The GitHub Pages source is the static site in [`docs/`](docs/). It includes a showcase, a configuration tutorial, and developer notes for a local call-control bridge.
+
+GitHub Pages is not turned on by adding these files. After this lands on `main`, publish it from the repository Pages settings: deploy from branch `main`, folder `/docs`. A project site is then served at `https://nodegeeks.github.io/node-phone/`.
+
+To preview locally:
+
+```bash
+python3 -m http.server 8080 --directory docs
+```
+
+Open `http://127.0.0.1:8080/`.
+
 ## Scripts
 
 ```bash

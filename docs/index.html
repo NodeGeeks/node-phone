@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NodePhone — desktop SIP softphone</title>
+    <meta
+      name="description"
+      content="NodePhone is a desktop SIP softphone for RFC 3261 servers, IP-PBXs, and SIP trunks. Showcase, configuration tutorial, and call-control developer docs."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <strong>NodePhone</strong>
+        <span>SIP softphone</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+      <nav class="site-nav" id="site-nav">
+        <a href="index.html" aria-current="page">Showcase</a>
+        <a href="tutorial.html">Tutorial</a>
+        <a href="developers.html">Developers</a>
+      </nav>
+    </header>
+
+    <main id="main" class="wrap">
+      <section class="hero">
+        <div>
+          <p class="kicker">Desktop SIP client</p>
+          <h1>Register, call, and control a softphone from this computer.</h1>
+          <p class="lede">
+            NodePhone is an Electron SIP softphone for RFC 3261 servers, IP-PBXs, and SIP trunks.
+            It registers one or more accounts and places or receives calls with Chromium’s WebRTC media engine.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="tutorial.html">Configure an account</a>
+            <a class="button ghost" href="developers.html">Call-control bridge docs</a>
+          </div>
+        </div>
+        <img class="phone-shot" src="images/dialpad.png" alt="NodePhone dial pad with Phone, History, Contacts, and Settings tabs" />
+      </section>
+
+      <section class="section">
+        <h2>What the phone does</h2>
+        <div class="grid three">
+          <article class="card">
+            <h3>SIP registration</h3>
+            <p>
+              Each account has a display name, SIP username, optional authorization ID, domain, optional outbound proxy,
+              transport, expiry, STUN, optional TURN, and a voicemail number that starts as <code>*97</code>.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Five transports</h3>
+            <p>
+              <code>WSS</code> and <code>WS</code> connect sip.js to a WebSocket URL.
+              <code>UDP</code> (5060), <code>TCP</code> (5060), and <code>TLS</code> (5061) use a local bridge that rewrites Via and Contact.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Call controls</h3>
+            <p>
+              Mute, hold and resume, DTMF, blind and attended transfer, early media, and a local three-way mix that keeps the original call up.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Voicemail and presence</h3>
+            <p>
+              After register, the phone subscribes to <code>message-summary</code>. The Phone tab can watch extensions with dialog or presence SUBSCRIBE.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Call records</h3>
+            <p>
+              Optional. When an API base URL is set, each call is signed with AWS Signature Version 4.
+              If the API is not configured, local history still records the call.
+            </p>
+          </article>
+          <article class="card">
+            <h3>Local call control</h3>
+            <p>
+              Other programs on this computer can drive the phone over HTTP on <code>127.0.0.1:4738</code>
+              with a bearer token. Browser pages are rejected.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>The desktop window</h2>
+        <p class="muted">Screens from the running app. Account, call-records, and call-control settings live on the Settings tab.</p>
+        <div class="shots">
+          <figure>
+            <img src="images/dialpad.png" alt="Dial pad" />
+            <figcaption>Phone</figcaption>
+          </figure>
+          <figure>
+            <img src="images/history.png" alt="Call history filters" />
+            <figcaption>History</figcaption>
+          </figure>
+          <figure>
+            <img src="images/contacts.png" alt="Local contacts form" />
+            <figcaption>Contacts</figcaption>
+          </figure>
+          <figure>
+            <img src="images/accounts.png" alt="Accounts and audio settings" />
+            <figcaption>Accounts and audio</figcaption>
+          </figure>
+          <figure>
+            <img src="images/audio.png" alt="Microphone, call audio, and ringer device pickers" />
+            <figcaption>Audio devices</figcaption>
+          </figure>
+          <figure>
+            <img src="images/call-records.png" alt="Call records API settings" />
+            <figcaption>Call records</figcaption>
+          </figure>
+          <figure>
+            <img src="images/call-control.png" alt="Call control enable switch, port 4738, and token buttons" />
+            <figcaption>Call control</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Stack</h2>
+        <div class="grid two">
+          <article class="card">
+            <ul>
+              <li>Electron, Vite, React, and TypeScript</li>
+              <li>Tailwind CSS and Lucide</li>
+              <li>sip.js for SIP over WebSocket</li>
+              <li>Local UDP, TCP, and TLS bridge in <code>electron/sip-transport-bridge.ts</code></li>
+            </ul>
+          </article>
+          <article class="card">
+            <ul>
+              <li>Electron <code>safeStorage</code> for SIP and TURN passwords</li>
+              <li><code>electron-store</code> for accounts without passwords, contacts, watched extensions, history, and audio</li>
+              <li><code>contextIsolation</code> on, <code>nodeIntegration</code> off</li>
+              <li>Preload exposes <code>window.sipDesktop</code></li>
+            </ul>
+          </article>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Start here</h2>
+        <div class="grid two">
+          <article class="card">
+            <h3>Tutorial</h3>
+            <p>Install the app, add a SIP account, pick a transport, set audio, and optionally point call records or call control at services you already run.</p>
+            <p><a href="tutorial.html">Open the configuration tutorial</a></p>
+          </article>
+          <article class="card">
+            <h3>Developer documentation</h3>
+            <p>Best practices for a local bridge between NodePhone’s call-control API and your own API or PBX. The phone stays the SIP user agent.</p>
+            <p><a href="developers.html">Read the bridge docs</a></p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        NodePhone documentation. Source lives in <span class="mono">docs/</span> for GitHub Pages.
+        A live SIP server is still required to prove two-way audio, vendor hold or transfer, and TLS certificate checks.
+      </div>
+    </footer>
+    <script src="site.js"></script>
+  </body>
+</html>
