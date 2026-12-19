@@ -24,6 +24,7 @@ export type PresenceLamp = "idle" | "ringing" | "on-call";
 
 interface Peer {
   send(raw: string): void;
+  close(): void;
 }
 
 interface Binding {
@@ -103,6 +104,7 @@ export class MockSipPbx {
   private readonly voicemail = new Map<string, { waiting: boolean; newCount: number; oldCount: number }>();
   private readonly lamps = new Map<string, PresenceLamp>();
   private readonly inviteHeaders = new Map<string, Array<[string, string]>>();
+  private readonly registerRejects = new Map<string, number>();
 
   constructor(options: SipPbxOptions = {}) {
     this.domain = options.domain ?? "127.0.0.1";
@@ -111,6 +113,7 @@ export class MockSipPbx {
       "1001": "secret-1001",
       "1002": "secret-1002",
       "1003": "secret-1003",
+      "1004": "secret-1004",
       "*97": "secret-voicemail",
       ...options.users,
     };
@@ -135,6 +138,55 @@ export class MockSipPbx {
     this.lamps.set(user, state);
     this.notifyUser(user, "dialog");
     this.notifyUser(user, "presence");
+  }
+
+  sendOutOfDialogNotify(user: string, event: string): void {
+    for (const binding of this.bindings.values()) {
+      if (binding.user !== user) continue;
+      const notify = serialize(`NOTIFY sip:${user}@${this.domain} SIP/2.0`, [
+        ["Via", `SIP/2.0/WS 127.0.0.1:${this.wsPort};branch=z9hG4bK${randomToken()}`],
+        ["From", `<sip:pbx@${this.domain}>;tag=${randomToken("from-")}`],
+        ["To", `<sip:${user}@${this.domain}>`],
+        ["Call-ID", randomToken("ood-")],
+        ["CSeq", "1 NOTIFY"],
+        ["Event", event],
+        ["Content-Type", "application/pidf+xml"],
+      ], "<presence/>");
+      binding.peer.send(notify);
+    }
+  }
+
+  sendForeignNotify(user: string): void {
+    for (const subscription of this.subscriptions.values()) {
+      if (subscription.user !== user || subscription.event !== "message-summary") continue;
+      subscription.notifyCseq += 1;
+      const notify = serialize(`NOTIFY sip:${subscription.watcher}@${this.domain} SIP/2.0`, [
+        ["Via", `SIP/2.0/WS 127.0.0.1:${this.wsPort};branch=z9hG4bK${randomToken()}`],
+        ["From", subscription.from],
+        ["To", subscription.to],
+        ["Call-ID", subscription.callId],
+        ["CSeq", `${subscription.notifyCseq} NOTIFY`],
+        ["Event", "presence"],
+        ["Subscription-State", "active;expires=300"],
+        ["Contact", `<sip:pbx@127.0.0.1:${this.wsPort};transport=ws>`],
+        ["Content-Type", "application/pidf+xml"],
+      ], "<presence/>");
+      subscription.peer.send(notify);
+    }
+  }
+
+  rejectRegister(user: string, status: number): void {
+    this.registerRejects.set(user, status);
+  }
+
+  acceptRegister(user: string): void {
+    this.registerRejects.delete(user);
+  }
+
+  dropUser(user: string): void {
+    const binding = this.bindings.get(user);
+    this.bindings.delete(user);
+    binding?.peer.close();
   }
 
   setInviteHeaders(user: string, headers: Array<[string, string]>): void {
@@ -177,6 +229,7 @@ export class MockSipPbx {
         send: (raw) => {
           if (socket.readyState === socket.OPEN) socket.send(raw);
         },
+        close: () => socket.close(),
       };
       socket.on("message", (data) => {
         const raw = typeof data === "string" ? data : Buffer.from(data as ArrayBuffer).toString("utf8");
@@ -210,6 +263,7 @@ export class MockSipPbx {
     socket.on("message", (message, rinfo) => {
       const peer: Peer = {
         send: (raw) => socket.send(raw, rinfo.port, rinfo.address),
+        close: () => undefined,
       };
       this.onMessage(message.toString("utf8"), peer);
     });
@@ -298,6 +352,11 @@ export class MockSipPbx {
     if (process.env.SIP_TRACE) {
       console.error(`[sip-pbx] register ${user} expires=${expires} contact=${contactUri(message)}`);
     }
+    const rejected = this.registerRejects.get(user);
+    if (rejected) {
+      this.reply(peer, message, rejected, "Unavailable");
+      return;
+    }
     if (expires <= 0) this.bindings.delete(user);
     else {
       this.bindings.set(user, {
@@ -324,6 +383,10 @@ export class MockSipPbx {
     const target = sipUser(message.requestUri) || headerUser(header(message, "to"));
     const callerUser = headerUser(header(message, "from"));
     this.reply(peer, message, 100, "Trying");
+    if (target === "1302") {
+      this.reply(peer, message, 302, "Moved Temporarily", [["Contact", `<sip:1002@${this.domain}>`]]);
+      return;
+    }
     const binding = this.bindings.get(target);
     if (!binding || binding.expiresAt <= Date.now()) {
       this.reply(peer, message, 404, "Not Found");
@@ -563,6 +626,10 @@ export class MockSipPbx {
   private onSubscribe(message: ParsedSipMessage, peer: Peer): void {
     const event = eventPackage(message);
     const target = sipUser(message.requestUri) || headerUser(header(message, "to"));
+    if (event === "dialog" && target === "1489") {
+      this.reply(peer, message, 489, "Bad Event");
+      return;
+    }
     const watcher = headerUser(header(message, "from"));
     const expires = expiresOf(message);
     const callId = header(message, "call-id") ?? "";

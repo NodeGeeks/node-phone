@@ -14,6 +14,8 @@ interface FarEndOptions {
   password: string;
   domain: string;
   autoAnswer?: boolean;
+  earlyMedia?: boolean;
+  answerDelayMs?: number;
 }
 
 interface FarEndApi {
@@ -21,6 +23,7 @@ interface FarEndApi {
   dial(target: string): Promise<void>;
   hangup(): Promise<void>;
   answer(): Promise<void>;
+  earlyMedia(): Promise<void>;
   state(): string;
 }
 
@@ -29,11 +32,15 @@ let userAgent: UserAgent | undefined;
 let registerer: Registerer | undefined;
 let domain = "127.0.0.1";
 let autoAnswer = true;
+let sendEarlyMedia = false;
+let answerDelayMs = 0;
 
 const api: FarEndApi = {
   async start(options) {
     domain = options.domain;
     autoAnswer = options.autoAnswer !== false;
+    sendEarlyMedia = options.earlyMedia === true;
+    answerDelayMs = options.answerDelayMs ?? 0;
     const uri = UserAgent.makeURI(`sip:${options.user}@${options.domain}`);
     if (!uri) throw new Error("Far-end URI is invalid.");
     userAgent = new UserAgent({
@@ -52,9 +59,20 @@ const api: FarEndApi = {
             if (state === SessionState.Terminated) sessions.delete(invitation.id);
           });
           if (autoAnswer) {
-            void invitation.accept({
-              sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
-            });
+            void (async () => {
+              if (sendEarlyMedia) {
+                await invitation.progress({
+                  statusCode: 183,
+                  sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
+                });
+              }
+              if (answerDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, answerDelayMs));
+              if (invitation.state !== SessionState.Terminated) {
+                await invitation.accept({
+                  sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
+                });
+              }
+            })();
           } else {
             void invitation.progress();
           }
@@ -90,6 +108,16 @@ const api: FarEndApi = {
     for (const session of sessions.values()) {
       if (session instanceof Invitation) {
         await session.accept({
+          sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
+        });
+      }
+    }
+  },
+  async earlyMedia() {
+    for (const session of sessions.values()) {
+      if (session instanceof Invitation) {
+        await session.progress({
+          statusCode: 183,
           sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
         });
       }
