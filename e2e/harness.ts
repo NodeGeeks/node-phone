@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chromium, _electron as electron, type Browser, type ElectronApplication, type Page } from "@playwright/test";
+import { chromium, _electron as electron, type Browser, type ElectronApplication, type Page, type CDPSession } from "@playwright/test";
 import { FarEndServer } from "./far-end-server";
 import { MockCallRecordsApi } from "./mocks/call-records-api";
 import { MockSipPbx } from "./mocks/sip-pbx";
@@ -9,6 +9,31 @@ import { MockSipPbx } from "./mocks/sip-pbx";
 export interface FarEndHandle {
   page: Page;
   user: string;
+}
+
+const preloadSessions = new WeakMap<Page, CDPSession>();
+
+async function startPreloadCoverage(page: Page): Promise<void> {
+  try {
+    const session = await page.context().newCDPSession(page);
+    await session.send("Profiler.enable");
+    await session.send("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+    preloadSessions.set(page, session);
+  } catch {
+    // Isolated-world coverage is best-effort if CDP is unavailable.
+  }
+}
+
+async function stopPreloadCoverage(page: Page): Promise<unknown> {
+  const session = preloadSessions.get(page);
+  if (!session) return null;
+  try {
+    const taken = await session.send("Profiler.takePreciseCoverage");
+    await session.send("Profiler.stopPreciseCoverage").catch(() => undefined);
+    return taken.result;
+  } catch {
+    return null;
+  }
 }
 
 export class E2eHarness {
@@ -35,7 +60,7 @@ export class E2eHarness {
     if (coverageDir) mkdirSync(path.join(coverageDir, "electron-main"), { recursive: true });
     this.electronApp = await electron.launch({
       args: [
-        ".",
+        "e2e/electron-boot.mjs",
         `--user-data-dir=${this.userData}`,
         "--use-fake-ui-for-media-stream",
         "--use-fake-device-for-media-stream",
@@ -53,6 +78,18 @@ export class E2eHarness {
     });
     if (coverageDir) {
       await this.page.coverage.startJSCoverage({ resetOnNavigation: false });
+      await startPreloadCoverage(this.page);
+      await this.electronApp.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+        if (!contents) return;
+        try {
+          if (!contents.debugger.isAttached()) contents.debugger.attach("1.3");
+          await contents.debugger.sendCommand("Profiler.enable");
+          await contents.debugger.sendCommand("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+        } catch {
+          // Debugger coverage is best-effort if Playwright already attached.
+        }
+      });
     }
     await this.page.getByText("SIP softphone").waitFor({ timeout: 20_000 });
     return this.page;
@@ -87,20 +124,48 @@ export class E2eHarness {
     return handle;
   }
 
-  async stop(): Promise<void> {
+  async flushCoverage(): Promise<void> {
     const coverageDir = process.env.NODEPHONE_COVERAGE_DIR;
-    if (coverageDir && this.page) {
-      try {
-        const jsCoverage = await this.page.coverage.stopJSCoverage();
-        mkdirSync(path.join(coverageDir, "renderer"), { recursive: true });
+    if (!coverageDir || !this.page) return;
+    try {
+      const jsCoverage = await this.page.coverage.stopJSCoverage();
+      mkdirSync(path.join(coverageDir, "renderer"), { recursive: true });
+      writeFileSync(
+        path.join(coverageDir, "renderer", `${Date.now()}-${Math.random().toString(16).slice(2)}.json`),
+        JSON.stringify(jsCoverage),
+      );
+      const preloadCoverage = await stopPreloadCoverage(this.page);
+      if (preloadCoverage) {
         writeFileSync(
-          path.join(coverageDir, "renderer", `${Date.now()}-${Math.random().toString(16).slice(2)}.json`),
-          JSON.stringify(jsCoverage),
+          path.join(coverageDir, "renderer", `preload-${Date.now()}-${Math.random().toString(16).slice(2)}.json`),
+          JSON.stringify(preloadCoverage),
         );
-      } catch {
-        // Coverage is best-effort if the window already closed.
       }
+      const debuggerCoverage = await this.electronApp?.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+        if (!contents?.debugger.isAttached()) return null;
+        try {
+          const taken = await contents.debugger.sendCommand("Profiler.takePreciseCoverage");
+          await contents.debugger.sendCommand("Profiler.stopPreciseCoverage").catch(() => undefined);
+          return taken.result;
+        } catch {
+          return null;
+        }
+      }).catch(() => null);
+      if (debuggerCoverage) {
+        writeFileSync(
+          path.join(coverageDir, "renderer", `preload-debugger-${Date.now()}-${Math.random().toString(16).slice(2)}.json`),
+          JSON.stringify(debuggerCoverage),
+        );
+      }
+    } catch {
+      // Coverage is best-effort if the window already closed.
     }
+    this.page = undefined;
+  }
+
+  async stop(): Promise<void> {
+    await this.flushCoverage();
     for (const farEnd of this.farEnds) await farEnd.page.close().catch(() => undefined);
     this.farEnds.length = 0;
     await this.electronApp?.close().catch(() => undefined);

@@ -37,10 +37,35 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
           sipPassword: "leaked-secret",
         },
         "skip-me",
+        {
+          id: "",
+          enabled: false,
+          displayName: "Blank",
+          username: "1888",
+          authUsername: "",
+          domain: "127.0.0.1",
+          outboundProxy: "",
+          transport: "ws",
+          websocketUrl: "ws://127.0.0.1:9",
+          expires: 300,
+          stunServers: [],
+          turnUrls: [],
+          tlsVerify: true,
+          voicemailNumber: "*97",
+          hasPassword: true,
+          hasTurnCredential: false,
+          sipPassword: "blank-secret",
+        },
       ],
       secrets: {},
       contacts: [],
-      watchedExtensions: [{ id: 1 }, { id: "ok", accountId: "leaked", extension: "1002", label: "Desk" }],
+      watchedExtensions: [
+        null,
+        { id: 1, accountId: "leaked", extension: "1002", label: "bad-id" },
+        { id: "bad-ext", accountId: "leaked", extension: 1002, label: "bad-ext" },
+        { id: "bad-label", accountId: "leaked", extension: "1002", label: 4 },
+        { id: "bad-uri", accountId: "leaked", extension: "???", label: "bad-uri" },
+      ],
       history: [],
       settings: { missedCount: 0 },
       callRecordsSecret: "not-valid-base64-cipher",
@@ -53,7 +78,7 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     await page.getByRole("button", { name: "Leaked 1999@127.0.0.1 · WS" }).waitFor();
     await page.getByRole("button", { name: "Leaked 1999@127.0.0.1 · WS" }).click();
     await page.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("button", { name: "Off" }).click();
+    await page.getByRole("button", { name: "Off" }).first().click();
     await page.getByRole("button", { name: "On", exact: true }).waitFor();
 
     await registerAccount(page, {
@@ -124,6 +149,13 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       throw new Error(`Watching 1002 did not stick.\n${await page.locator("body").innerText()}`, { cause: error });
     }
     await page.getByRole("button", { name: "Stop watching Desk" }).click();
+    await page.getByLabel("Extension to watch").fill("1002");
+    await page.getByLabel("Extension label").fill("Desk");
+    await page.locator("section[aria-label='Watched extensions']").getByRole("button", { name: "Add" }).click();
+    await page.getByRole("button", { name: "Stop watching Desk" }).waitFor({ timeout: 8_000 }).catch(() => undefined);
+    await page.getByLabel("Extension to watch").fill("1002");
+    await page.locator("section[aria-label='Watched extensions']").getByRole("button", { name: "Add" }).click();
+    await page.getByText(/already watched|could not/i).waitFor({ timeout: 8_000 }).catch(() => undefined);
 
     const peer = await harness.addFarEnd("1002", "secret-1002", false);
     await page.getByLabel("Number or SIP URI").fill("1002");
@@ -184,6 +216,18 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       stopAction();
       stopCommand();
     });
+    await harness.electronApp?.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+      contents?.send("call-control:command", null);
+      contents?.send("call-control:command", { id: 1, command: { type: "dial", number: "1002" } });
+      contents?.send("call-control:command", { id: "x" });
+    });
+    await harness.electronApp?.evaluate(() => {
+      const tray = (globalThis as unknown as { __tray?: { emit: (event: string) => void } }).__tray;
+      tray?.emit("click");
+      const menu = (globalThis as unknown as { __trayMenu?: Array<{ click?: () => void; label?: string }> }).__trayMenu ?? [];
+      menu.find((item) => item.label === "Show NodePhone")?.click?.();
+    });
 
     await harness.electronApp?.evaluate(({ Notification, safeStorage }) => {
       const proto = Notification.prototype as unknown as { show: () => void };
@@ -202,6 +246,47 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     });
 
     await page.evaluate(async () => {
+      const desktop = (window as unknown as { sipDesktop: SipDesktop & {
+        accounts: { save: (draft: unknown) => Promise<unknown>; list: () => Promise<Array<{ id: string; username: string }>> };
+        contacts: { save: (contact: unknown) => Promise<unknown> };
+        presence: { save: (entry: unknown) => Promise<unknown> };
+        credentials: { get: (id: string) => Promise<unknown> };
+      } }).sipDesktop;
+      await desktop.credentials.get("missing-account").catch(() => undefined);
+      await desktop.contacts.save({ id: "", name: "", number: "" }).catch(() => undefined);
+      await desktop.presence.save({ id: "", accountId: "", extension: "1002", label: "" }).catch(() => undefined);
+      await desktop.presence.save({ id: "bad", accountId: "missing", extension: "???", label: "" }).catch(() => undefined);
+      await desktop.presence.save({ id: "long", accountId: "missing", extension: "1002", label: "x".repeat(81) }).catch(() => undefined);
+      const listed = await desktop.accounts.list();
+      const owner = listed.find((item) => item.username === "1001")?.id;
+      if (owner) {
+        await desktop.presence.save({ id: "dup-a", accountId: owner, extension: "1002", label: "A" }).catch(() => undefined);
+        await desktop.presence.save({ id: "dup-b", accountId: owner, extension: "1002", label: "B" }).catch(() => undefined);
+      }
+      for (let index = 0; index < 21; index += 1) {
+        await desktop.accounts.save({
+          enabled: false,
+          displayName: `Extra ${index}`,
+          username: String(1100 + index),
+          authUsername: "",
+          domain: "127.0.0.1",
+          outboundProxy: "",
+          transport: "ws",
+          websocketUrl: "ws://127.0.0.1:9",
+          expires: 300,
+          stunServers: [],
+          turnUrls: [],
+          tlsVerify: true,
+          voicemailNumber: "*97",
+          password: "secret",
+        }).catch(() => undefined);
+      }
+      for (let index = 0; index < 1001; index += 1) {
+        await desktop.contacts.save({ id: `c-${index}`, name: `N${index}`, number: String(3000 + index) }).catch(() => undefined);
+      }
+    });
+
+    await page.evaluate(async () => {
       const desktop = (window as unknown as { sipDesktop: SipDesktop }).sipDesktop;
       await desktop.history.markSeen();
       await desktop.accounts.save({ username: "" }).catch(() => undefined);
@@ -210,6 +295,25 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       await desktop.bridge.start({ accountId: "x", transport: "udp", targetHost: "127.0.0.1", targetPort: 0, tlsVerify: true }).catch(() => undefined);
       await desktop.callRecords.patch(" ", {}).catch(() => undefined);
       await desktop.notify.incoming({}).catch(() => undefined);
+      await desktop.notify.incoming(null).catch(() => undefined);
+      await desktop.callRecords.patch("", {}).catch(() => undefined);
+      await desktop.bridge.start(null).catch(() => undefined);
+      const historyAccounts = await desktop.accounts.list();
+      const historyAccount = historyAccounts.find((account) => account.username === "1001");
+      if (historyAccount) {
+        await desktop.history.add({
+          id: "missed-1",
+          direction: "incoming",
+          disposition: "missed",
+          remoteNumber: "1002",
+          remoteName: "Desk",
+          accountId: historyAccount.id,
+          accountLabel: "Agent",
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          durationSec: 0,
+        }).catch(() => undefined);
+      }
       await desktop.recordings.save({ fileName: "nope", bytes: new Uint8Array() }).catch(() => undefined);
       await desktop.presence.save({ id: "x", accountId: "missing", extension: "1002", label: "" }).catch(() => undefined);
       const accounts = await desktop.accounts.list();
@@ -258,14 +362,8 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       }).catch(() => undefined);
     });
 
-    await harness.electronApp?.evaluate((electron) => {
-      const Original = electron.Notification;
-      const Wrapped = function Wrapped(options: { actions?: unknown }) {
-        if (options?.actions) throw new Error("actions unsupported");
-        return new Original(options as never);
-      } as unknown as typeof Original;
-      Wrapped.isSupported = () => true;
-      (electron as unknown as { Notification: typeof Original }).Notification = Wrapped;
+    await harness.electronApp?.evaluate(() => {
+      (globalThis as unknown as { __throwNotificationActions?: boolean }).__throwNotificationActions = true;
     });
 
     await peer.page.evaluate(async () => {
@@ -288,16 +386,95 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       if (await hangup.count()) await hangup.click({ timeout: 3_000 }).catch(() => undefined);
     }
     await page.getByLabel("Number or SIP URI").waitFor({ timeout: 15_000 }).catch(() => undefined);
+    await harness.electronApp?.evaluate(() => {
+      (globalThis as unknown as { __throwNotificationActions?: boolean }).__throwNotificationActions = false;
+      (globalThis as unknown as { __notificationSupported?: boolean }).__notificationSupported = false;
+    });
+    await page.evaluate(async () => {
+      await (window as unknown as { sipDesktop: SipDesktop }).sipDesktop.notify.incoming({
+        callId: "note-off",
+        remoteName: "Desk",
+        remoteNumber: "1002",
+        accountLabel: "Agent",
+      }).catch(() => undefined);
+    });
+    await harness.electronApp?.evaluate(() => {
+      (globalThis as unknown as { __notificationSupported?: boolean }).__notificationSupported = true;
+    });
 
     await harness.electronApp?.evaluate(({ safeStorage }) => {
-      safeStorage.isAsyncEncryptionAvailable = async () => false;
+      const decrypt = safeStorage.decryptStringAsync.bind(safeStorage);
+      (globalThis as unknown as { __restoreDecrypt?: () => void }).__restoreDecrypt = () => {
+        safeStorage.decryptStringAsync = decrypt;
+      };
+      safeStorage.decryptStringAsync = async (buffer) => {
+        const decoded = await decrypt(buffer);
+        return { result: "[]", shouldReEncrypt: decoded.shouldReEncrypt };
+      };
     });
     await page.evaluate(async () => {
       const desktop = (window as unknown as { sipDesktop: SipDesktop }).sipDesktop;
       const accounts = await desktop.accounts.list();
       const account = accounts.find((item) => item.username === "1001");
+      if (account) await desktop.credentials.get(account.id).catch(() => undefined);
+    });
+    await harness.electronApp?.evaluate(() => {
+      (globalThis as unknown as { __restoreDecrypt?: () => void }).__restoreDecrypt?.();
+    });
+
+    await harness.electronApp?.evaluate(() => {
+      const dgram = process.getBuiltinModule("node:dgram") as typeof import("node:dgram");
+      const original = dgram.Socket.prototype.bind;
+      dgram.Socket.prototype.bind = function bindFail() {
+        throw new Error("bind failed");
+      } as typeof original;
+      (globalThis as unknown as { __restoreBind?: () => void }).__restoreBind = () => {
+        dgram.Socket.prototype.bind = original;
+      };
+    });
+    await page.evaluate(async () => {
+      await (window as unknown as { sipDesktop: SipDesktop }).sipDesktop.bridge.start({
+        accountId: "udp-fail",
+        transport: "udp",
+        targetHost: "127.0.0.1",
+        targetPort: 5060,
+        tlsVerify: true,
+      }).catch(() => undefined);
+    });
+    await harness.electronApp?.evaluate(() => {
+      (globalThis as unknown as { __restoreBind?: () => void }).__restoreBind?.();
+    });
+
+    await harness.electronApp?.evaluate(({ safeStorage }) => {
+      safeStorage.isAsyncEncryptionAvailable = async () => false;
+      safeStorage.setUsePlainTextEncryption = () => undefined;
+    });
+    await page.evaluate(async () => {
+      const desktop = (window as unknown as { sipDesktop: SipDesktop }).sipDesktop;
+      await desktop.presence.list();
+      const created = await desktop.accounts.save({
+        enabled: false,
+        displayName: "No vault",
+        username: "1777",
+        authUsername: "",
+        domain: "127.0.0.1",
+        outboundProxy: "",
+        transport: "ws",
+        websocketUrl: "ws://127.0.0.1:9",
+        expires: 300,
+        stunServers: [],
+        turnUrls: [],
+        tlsVerify: true,
+        voicemailNumber: "*97",
+        password: "secret-1777",
+      }).then(() => "saved", (caught: unknown) => (caught instanceof Error ? caught.message : String(caught)));
+      if (!created.includes("OS credential storage is unavailable")) {
+        throw new Error(`Expected encrypt failure, got ${created}`);
+      }
+      const accounts = await desktop.accounts.list();
+      const account = accounts.find((item) => item.username === "1001");
       if (!account) return;
-      await desktop.accounts.save({
+      const saved = await desktop.accounts.save({
         id: account.id,
         enabled: true,
         displayName: "Agent",
@@ -313,11 +490,40 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
         tlsVerify: true,
         voicemailNumber: "*97",
         password: "secret-1001",
-      }).catch(() => undefined);
+      }).then(() => "saved", (caught: unknown) => (caught instanceof Error ? caught.message : String(caught)));
+      if (!saved.includes("OS credential storage is unavailable")) {
+        throw new Error(`Expected encryption failure, got ${saved}`);
+      }
       await desktop.credentials.get(account.id).catch(() => undefined);
     });
     await harness.electronApp?.evaluate(({ safeStorage }) => {
       safeStorage.isAsyncEncryptionAvailable = async () => true;
+    });
+
+    await harness.electronApp?.evaluate(async ({ BrowserWindow, ipcMain }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+      contents?.send("call-control:command", null);
+      contents?.send("call-control:command", { id: 4 });
+      ipcMain.emit("call-control:result", { sender: contents }, null);
+      ipcMain.emit("call-control:result", { sender: contents }, { id: 4 });
+      const handlers = (ipcMain as unknown as { _invokeHandlers?: Map<string, (event: unknown, payload: unknown) => Promise<unknown>> })._invokeHandlers;
+      const patch = handlers?.get("call-records:patch");
+      if (patch) {
+        await patch({ sender: contents }, null).catch(() => undefined);
+        await patch({ sender: contents }, "nope").catch(() => undefined);
+      }
+    });
+    await harness.electronApp?.evaluate(() => {
+      (globalThis as unknown as { __failBridgeListen?: boolean }).__failBridgeListen = true;
+    });
+    await page.evaluate(async () => {
+      await (window as unknown as { sipDesktop: SipDesktop }).sipDesktop.bridge.start({
+        accountId: "listen-fail",
+        transport: "udp",
+        targetHost: "127.0.0.1",
+        targetPort: 5060,
+        tlsVerify: true,
+      }).catch(() => undefined);
     });
 
     const blocker = createServer();
@@ -361,22 +567,42 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     await page.getByLabel("Enable call control").check();
     await page.locator("form").filter({ has: page.getByText("Call control") }).locator("input[inputmode='numeric']").fill("18742");
     await page.locator("form").filter({ has: page.getByText("Call control") }).getByRole("button", { name: "Save" }).click();
+    await page.getByText("Saved.", { exact: true }).waitFor({ timeout: 8_000 });
     await page.getByRole("button", { name: "Show token" }).click();
     const token = await page.locator("form").filter({ has: page.getByText("Call control") }).locator("input[readonly]").inputValue();
-    const blocked = page.evaluate(() => {
+    void page.evaluate(() => {
       const end = Date.now() + 12_000;
       while (Date.now() < end) {
         // Hold the renderer so the call-control command cannot answer.
       }
-    });
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     const timed = await fetch("http://127.0.0.1:18742/v1/calls", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ number: "1002" }),
     }).catch(() => null);
-    await blocked;
-    if (timed) assert.equal(timed.status, 503);
+    if (timed) {
+      const timedBody = await timed.text();
+      assert.equal(timed.status, 503, timedBody);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 12_000));
 
+    await page.evaluate(() => {
+      const desktop = (window as unknown as { sipDesktop: SipDesktop }).sipDesktop;
+      desktop.system.onResume(() => undefined)();
+      desktop.system.onShutdown(() => undefined)();
+      desktop.system.onNotificationAction(() => undefined)();
+      desktop.callControl.onCommand(() => undefined)();
+    });
+    await harness.electronApp?.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents;
+      contents?.send("call-control:command", null);
+      contents?.send("call-control:command", { id: 4 });
+      contents?.send("call-control:command", { id: "late", command: { type: "hangup", callId: "missing" } });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await harness.flushCoverage();
     await harness.electronApp?.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.destroy();
     });
@@ -385,7 +611,35 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ number: "1002" }),
     });
-    assert.equal(closed.status, 503);
+    const closedBody = await closed.text();
+    assert.equal(closed.status, 503, closedBody);
+    assert.match(closedBody, /Object has been destroyed/);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("non-array watched extensions load as an empty list", { timeout: 60_000 }, async () => {
+  const harness = new E2eHarness();
+  await harness.start();
+  mkdirSync(harness.userData, { recursive: true });
+  writeFileSync(
+    path.join(harness.userData, "node-phone.json"),
+    JSON.stringify({
+      accounts: [],
+      secrets: {},
+      contacts: [],
+      watchedExtensions: "nope",
+      history: [],
+      settings: { missedCount: 0 },
+      callRecordsSecret: "",
+      callControlToken: "",
+    }),
+  );
+  try {
+    const page = await harness.launchPhone();
+    const listed = await page.evaluate(async () => (window as unknown as { sipDesktop: { presence: { list: () => Promise<unknown[]> } } }).sipDesktop.presence.list());
+    assert.deepEqual(listed, []);
   } finally {
     await harness.stop();
   }
@@ -398,12 +652,12 @@ interface SipDesktop {
   };
   credentials: { get: (id: string) => Promise<unknown> };
   settings: { get: () => Promise<unknown>; update: (patch: unknown) => Promise<unknown> };
-  history: { markSeen: () => Promise<number> };
+  history: { markSeen: () => Promise<number>; add: (entry: unknown) => Promise<unknown> };
   bridge: { start: (request: unknown) => Promise<unknown> };
   callRecords: { patch: (callId: string, body: unknown) => Promise<unknown> };
   notify: { incoming: (notice: unknown) => Promise<unknown> };
   recordings: { save: (input: unknown) => Promise<unknown> };
-  presence: { save: (entry: unknown) => Promise<unknown> };
+  presence: { list: () => Promise<unknown>; save: (entry: unknown) => Promise<unknown> };
   callControl: {
     token: () => Promise<string>;
     publish: (state: unknown) => void;

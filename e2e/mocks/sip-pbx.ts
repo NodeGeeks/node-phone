@@ -113,6 +113,7 @@ export class MockSipPbx {
       "1001": "secret-1001",
       "1002": "secret-1002",
       "1003": "secret-1003",
+      "1004": "secret-1004",
       "*97": "secret-voicemail",
       ...options.users,
     };
@@ -137,6 +138,22 @@ export class MockSipPbx {
     this.lamps.set(user, state);
     this.notifyUser(user, "dialog");
     this.notifyUser(user, "presence");
+  }
+
+  sendOutOfDialogNotify(user: string, event: string): void {
+    for (const binding of this.bindings.values()) {
+      if (binding.user !== user) continue;
+      const notify = serialize(`NOTIFY sip:${user}@${this.domain} SIP/2.0`, [
+        ["Via", `SIP/2.0/WS 127.0.0.1:${this.wsPort};branch=z9hG4bK${randomToken()}`],
+        ["From", `<sip:pbx@${this.domain}>;tag=${randomToken("from-")}`],
+        ["To", `<sip:${user}@${this.domain}>`],
+        ["Call-ID", randomToken("ood-")],
+        ["CSeq", "1 NOTIFY"],
+        ["Event", event],
+        ["Content-Type", "application/pidf+xml"],
+      ], "<presence/>");
+      binding.peer.send(notify);
+    }
   }
 
   sendForeignNotify(user: string): void {

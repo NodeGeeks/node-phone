@@ -203,6 +203,54 @@ test("conference mixer, local recorder, and audio manager run in Chromium", { ti
       } catch (error) {
         missingParty = error instanceof Error ? error.message : "mix failed";
       }
+      const silent = await navigator.mediaDevices.getUserMedia({ audio: true });
+      silent.getAudioTracks().forEach((track) => silent.removeTrack(track));
+      let silentLeg = "";
+      try {
+        await new api.ConferenceMixer().apply({
+          mixes: api.audioMix(joined),
+          mic,
+          micMuted: false,
+          legs: [
+            { sink: "original", remote: silent, setOutbound: async () => undefined },
+            { sink: "third", remote: third, setOutbound: async () => undefined },
+          ],
+          playLocal: async () => undefined,
+        });
+      } catch (error) {
+        silentLeg = error instanceof Error ? error.message : "silent";
+      }
+      const resumeAfterSilent = AudioContext.prototype.resume;
+      const stopping = new api.ConferenceMixer();
+      AudioContext.prototype.resume = async function resumeThenStop() {
+        stopping.stop();
+        return resumeAfterSilent.call(this);
+      };
+      await stopping.apply({
+        mixes: api.audioMix(joined),
+        mic,
+        micMuted: false,
+        legs: [
+          { sink: "original", remote: original, setOutbound: async () => undefined },
+          { sink: "third", remote: third, setOutbound: async () => undefined },
+        ],
+        playLocal: async () => undefined,
+      }).catch(() => undefined);
+      AudioContext.prototype.resume = resumeAfterSilent;
+      const duringPlay = new api.ConferenceMixer();
+      await duringPlay.apply({
+        mixes: api.audioMix(joined),
+        mic,
+        micMuted: false,
+        legs: [
+          { sink: "original", remote: original, setOutbound: async () => undefined },
+          { sink: "third", remote: third, setOutbound: async () => undefined },
+        ],
+        playLocal: async () => {
+          duringPlay.stop();
+        },
+      }).catch(() => undefined);
+      void silentLeg;
       const late = new api.ConferenceMixer();
       const latePending = late.apply({
         mixes: api.audioMix(joined),
@@ -428,11 +476,73 @@ test("conference mixer, local recorder, and audio manager run in Chromium", { ti
       await new Promise((resolve) => setTimeout(resolve, 40));
       audio.stopMicMeter();
       navigator.mediaDevices.getUserMedia = gum;
+      audio.playRingtone();
+      audio.setPrefs({ microphoneId, speakerId, ringerId: speakerId });
+      await new Promise((resolve) => setTimeout(resolve, 40));
       audio.stopRingtone();
       audio.stopRingback();
       audio.detachRemote();
       audio.stopAll();
       await audio.requestLabels();
+
+      const resumeHold = AudioContext.prototype.resume;
+      AudioContext.prototype.resume = async function resumeSlow() {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return resumeHold.call(this);
+      };
+      const racingRecorder = new api.LocalCallRecorder();
+      const startedRace = racingRecorder.start({
+        callId: "call-race",
+        remoteNumber: "1002",
+        startedAt: Date.now(),
+        local: recordMic,
+        remote: recordRemote,
+        ownedLocal: null,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await racingRecorder.stop(Date.now()).catch(() => undefined);
+      await startedRace.catch(() => undefined);
+      AudioContext.prototype.resume = resumeHold;
+      let stoppedEarly = "";
+      try {
+        await new api.LocalCallRecorder().stop(Date.now());
+      } catch (error) {
+        stoppedEarly = error instanceof Error ? error.message : "stop";
+      }
+      const ended = await navigator.mediaDevices.getUserMedia({ audio: true });
+      ended.getTracks().forEach((track) => track.stop());
+      let endedAudio = "";
+      try {
+        await new api.LocalCallRecorder().start({
+          callId: "call-ended",
+          remoteNumber: "1002",
+          startedAt: Date.now(),
+          local: ended,
+          remote: ended,
+          ownedLocal: null,
+        });
+      } catch (error) {
+        endedAudio = error instanceof Error ? error.message : "ended";
+      }
+      const supported = MediaRecorder.isTypeSupported;
+      MediaRecorder.isTypeSupported = () => false;
+      let noMime = "";
+      try {
+        await new api.LocalCallRecorder().start({
+          callId: "call-mime",
+          remoteNumber: "1002",
+          startedAt: Date.now(),
+          local: recordMic,
+          remote: recordRemote,
+          ownedLocal: null,
+        });
+      } catch (error) {
+        noMime = error instanceof Error ? error.message : "mime";
+      }
+      MediaRecorder.isTypeSupported = supported;
+      void stoppedEarly;
+      void endedAudio;
+      void noMime;
 
       return {
         played: played[0] ?? 0,
