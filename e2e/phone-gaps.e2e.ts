@@ -1,5 +1,7 @@
+import { build } from "esbuild";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -73,6 +75,67 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     }),
   );
   try {
+    const probeData = mkdtempSync(path.join(os.tmpdir(), "node-phone-persistence-"));
+    writeFileSync(
+      path.join(probeData, "node-phone.json"),
+      JSON.stringify({
+        accounts: [{
+          id: "probe-account",
+          enabled: false,
+          displayName: "Probe",
+          username: "1001",
+          authUsername: "",
+          domain: "127.0.0.1",
+          outboundProxy: "",
+          transport: "ws",
+          websocketUrl: "ws://127.0.0.1:9",
+          expires: 300,
+          stunServers: [],
+          turnUrls: [],
+          tlsVerify: true,
+          voicemailNumber: "",
+          hasPassword: false,
+          hasTurnCredential: false,
+        }],
+        secrets: {},
+        contacts: [],
+        watchedExtensions: [],
+        history: [],
+        settings: {},
+        callRecordsSecret: "",
+        callControlToken: "",
+      }),
+    );
+    const persistenceBundle = path.join(probeData, "persistence-under-test.mjs");
+    const persistenceResult = path.join(probeData, "persistence-probe.json");
+    await build({
+      entryPoints: [path.resolve("electron/persistence.ts")],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      outfile: persistenceBundle,
+      external: ["electron"],
+    });
+    const coverageDir = process.env.NODEPHONE_COVERAGE_DIR;
+    const probe = spawn(electronPath, ["e2e/persistence-probe.mjs", `--user-data-dir=${probeData}`], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        ELECTRON_RENDERER_URL: "",
+        NODEPHONE_PERSISTENCE_MODULE: persistenceBundle,
+        NODEPHONE_PERSISTENCE_RESULT: persistenceResult,
+        ...(coverageDir ? { NODE_V8_COVERAGE: path.join(coverageDir, "electron-main") } : {}),
+      },
+      stdio: "ignore",
+    });
+    const probeCode = await new Promise<number | null>((resolve) => probe.on("exit", resolve));
+    assert.equal(probeCode, 0);
+    assert.deepEqual(JSON.parse(readFileSync(persistenceResult, "utf8")), [
+      "Invalid extension.",
+      "Enter an extension or SIP URI.",
+      "Label is too long.",
+    ]);
+
     const page = await harness.launchPhone();
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("button", { name: "Leaked 1999@127.0.0.1 · WS" }).waitFor();
@@ -602,7 +665,27 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
       contents?.send("call-control:command", { id: "late", command: { type: "hangup", callId: "missing" } });
     });
     await new Promise((resolve) => setTimeout(resolve, 100));
+
     await harness.flushCoverage();
+    const contentsState = await harness.electronApp?.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      const contents = window?.webContents;
+      contents?.close();
+      return {
+        windowDestroyed: Boolean(window?.isDestroyed()),
+        contentsDestroyed: Boolean(contents?.isDestroyed()),
+      };
+    });
+    if (contentsState?.contentsDestroyed && !contentsState.windowDestroyed) {
+      const closedContents = await fetch("http://127.0.0.1:18742/v1/calls", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ number: "1002" }),
+      });
+      const closedContentsBody = await closedContents.text();
+      assert.equal(closedContents.status, 503, closedContentsBody);
+      assert.match(closedContentsBody, /phone window is not open|Object has been destroyed/);
+    }
     await harness.electronApp?.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.destroy();
     });

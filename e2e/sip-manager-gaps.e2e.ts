@@ -232,7 +232,8 @@ test("SipClientManager covers remaining call, registration, and presence stateme
       await waitFor(() => phone.getSnapshot().lines.some((line) => line.state === "registered"), "password restored");
 
       const internals = phone as unknown as {
-        lines: Map<string, { userAgent?: { state: string; stop: () => Promise<void> }; subscriber?: unknown; authBlocked: boolean; closing: boolean }>;
+        lines: Map<string, { account: Account; userAgent?: { state: string; stop: () => Promise<void> }; subscriber?: unknown; authBlocked: boolean; closing: boolean }>;
+        ensureLine: (account: Account) => { account: Account };
         mixer: { apply: (...args: unknown[]) => Promise<void> };
         recorder: { activeSession: () => { callId: string } | null };
         calls: Map<string, { view: { id: string }; session: { sessionDescriptionHandler?: unknown } }>;
@@ -240,6 +241,12 @@ test("SipClientManager covers remaining call, registration, and presence stateme
         ensureMessageWaiting: (line: unknown, restart?: boolean) => void;
         refreshConferenceMix: (anchor: unknown) => Promise<void>;
       };
+      const existingLine = internals.lines.get(account.id);
+      const reusedLine = internals.ensureLine({ ...account, displayName: "Desk" });
+      if (!existingLine || reusedLine !== existingLine || reusedLine.account.displayName !== "Desk") {
+        throw new Error("ensureLine did not reuse the registered line");
+      }
+      reusedLine.account = account;
 
       const first = await phone.dial("1002");
       await waitFor(() => phone.getSnapshot().calls.some((call) => call.id === first && call.phase === "connected"), "first connected");
