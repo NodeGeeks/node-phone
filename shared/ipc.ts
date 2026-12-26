@@ -2,6 +2,9 @@ export const Ipc = {
   accountsList: "accounts:list",
   accountsSave: "accounts:save",
   accountsRemove: "accounts:remove",
+  accountsRemember: "accounts:remember",
+  sipLookup: "sip:lookup",
+  invitesRedeem: "invites:redeem",
   credentialsGet: "credentials:get",
   contactsList: "contacts:list",
   contactsSave: "contacts:save",
@@ -34,4 +37,5 @@ export const IpcEvent = {
   shutdown: "system:shutdown",
   notificationAction: "call:notification-action",
   callControlCommand: "call-control:command",
+  provision: "provision:payload",
 } as const;

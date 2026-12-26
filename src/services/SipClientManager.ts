@@ -27,6 +27,7 @@ import {
   usesLocalMix,
 } from "../../shared/conference";
 import { PresenceBook } from "../../shared/presence";
+import { applyCandidate, discoveryCandidates, fallbackLookup, rememberedConnection } from "../../shared/sip-discovery";
 import {
   emptySettings,
   type AccountSecret,
@@ -53,8 +54,11 @@ interface Line {
   attempt: number;
   authBlocked: boolean;
   closing: boolean;
+  probing: boolean;
   retryTimer?: ReturnType<typeof setTimeout>;
 }
+
+type RegisterResult = "registered" | "auth-failed" | "failed";
 
 interface LiveCall {
   view: CallView;
@@ -394,8 +398,9 @@ export class SipClientManager {
     if (!live.answered) live.disposition = live.view.direction === "incoming" ? "declined" : "cancelled";
     const session = live.session;
     if (session.state === SessionState.Established) await session.bye();
-    else if (session instanceof Inviter && session.state !== SessionState.Terminated) await session.cancel();
-    else if (session instanceof Invitation && session.state !== SessionState.Terminated) {
+    else if (session instanceof Inviter && session.state !== SessionState.Terminated && session.state !== SessionState.Terminating) {
+      await session.cancel();
+    } else if (session instanceof Invitation && session.state !== SessionState.Terminated && session.state !== SessionState.Terminating) {
       await session.reject({ statusCode: 486, reasonPhrase: "Busy Here" });
     }
     await window.sipDesktop.notify.dismiss(callId);
@@ -818,6 +823,7 @@ export class SipClientManager {
     await this.unregister(account.id);
     const line = this.ensureLine(account);
     line.closing = false;
+    line.probing = false;
     if (line.authBlocked || !account.enabled) return;
     this.setLine(account.id, "registering", "Registering…");
     try {
@@ -826,66 +832,169 @@ export class SipClientManager {
         this.setLine(account.id, "unregistered", "No password is stored for this account.");
         return;
       }
-      const server = await this.serverFor(account);
-      const uri = UserAgent.makeURI(`sip:${encodeURIComponent(account.username)}@${account.domain}`);
-      if (!uri) throw new Error("The SIP address is not valid.");
-      const userAgent = new UserAgent({
-        uri,
-        authorizationUsername: account.authUsername.trim() || account.username,
-        authorizationPassword: secret.sipPassword,
-        displayName: account.displayName.trim() || account.username,
-        contactName: account.username,
-        forceRport: true,
-        logConfiguration: false,
-        logBuiltinEnabled: false,
-        logLevel: "error",
-        logConnector: (level, _category, _label, content) => {
-          if (level !== "error") return;
-          console.error(
-            content.replace(/authorizationPassword["']?\s*[:=]\s*\S+/gi, "authorizationPassword=[redacted]"),
-          );
-        },
-        userAgentString: "NodePhone/0.1.0",
-        sipExtension100rel: SIPExtension.Supported,
-        sipExtensionReplaces: SIPExtension.Supported,
-        transportOptions: { server, connectionTimeout: 8, traceSip: false },
-        sessionDescriptionHandlerFactoryOptions: {
-          iceGatheringTimeout: 4000,
-          peerConnectionConfiguration: { iceServers: iceServers(account, secret) },
-        },
-        delegate: {
-          onInvite: (invitation) => this.onInvite(account, invitation),
-          onNotify: (notification) => this.onMessageWaiting(account.id, notification),
-          onDisconnect: (error) => {
-            if (line.closing || line.authBlocked) return;
-            void this.releasePresence(account.id);
-            this.armRetry(account.id, error ? "The signaling connection dropped." : "Disconnected.");
-          },
-        },
+      if (account.autoDiscover) {
+        await this.discoverAndRegister(account, secret, line);
+        return;
+      }
+      await this.connectAndRegister(account, secret, line, 8, true);
+    } catch (error) {
+      if (line.closing) return;
+      void this.releasePresence(account.id);
+      this.armRetry(account.id, error instanceof Error ? error.message : "Registration failed.");
+    }
+  }
+
+  private async discoverAndRegister(account: SipAccount, secret: AccountSecret, line: Line): Promise<void> {
+    line.probing = true;
+    this.setLine(account.id, "registering", "Looking up the PBX…");
+    let lookup;
+    try {
+      lookup = await window.sipDesktop.sip.lookup(account.domain);
+    } catch {
+      lookup = fallbackLookup(account.domain);
+    }
+    const candidates = discoveryCandidates(lookup, rememberedConnection(account));
+    if (candidates.length === 0) {
+      line.probing = false;
+      this.setLine(
+        account.id,
+        "unregistered",
+        `Could not find a SIP server for ${account.domain}. Check the PBX domain, or use advanced settings.`,
+      );
+      return;
+    }
+    for (const candidate of candidates) {
+      if (line.closing) return;
+      await this.stopAttempt(line);
+      const next = applyCandidate(account, candidate);
+      line.account = next;
+      this.setLine(
+        account.id,
+        "registering",
+        `Trying ${candidate.transport.toUpperCase()} on ${candidate.host}:${candidate.port}…`,
+      );
+      const result = await this.connectAndRegister(next, secret, line, 4, false);
+      if (result === "registered" || result === "auth-failed") {
+        line.probing = false;
+        await this.rememberSuccess(next);
+        return;
+      }
+    }
+    line.probing = false;
+    await this.stopAttempt(line);
+    this.setLine(
+      account.id,
+      "unregistered",
+      `Could not register ${account.username} at ${account.domain}. Tried WSS, then TLS, then UDP. Check the domain, extension, and password, or use advanced settings.`,
+    );
+  }
+
+  private async rememberSuccess(account: SipAccount): Promise<void> {
+    try {
+      const accounts = await window.sipDesktop.accounts.remember(account.id, {
+        transport: account.transport,
+        signalingHost: account.signalingHost ?? "",
+        signalingPort: account.signalingPort ?? 0,
+        websocketUrl: account.websocketUrl,
       });
-      const registerer = new Registerer(userAgent, {
-        expires: account.expires,
-        refreshFrequency: 80,
-        logConfiguration: false,
-        registrar: UserAgent.makeURI(`sip:${account.domain}`),
-      });
-      line.userAgent = userAgent;
-      line.registerer = registerer;
-      registerer.stateChange.addListener((state) => {
-        if (line.closing) return;
-        if (state === RegistererState.Registered) {
-          this.markRegistered(line);
-        } else if (state === RegistererState.Unregistered && !line.authBlocked && !line.closing) {
+      this.accounts = accounts;
+      this.patch({ accounts });
+      const saved = accounts.find((item) => item.id === account.id);
+      const line = this.lines.get(account.id);
+      if (saved && line) line.account = saved;
+    } catch {
+      // Registration already succeeded. A later save can store the transport.
+    }
+  }
+
+  private async connectAndRegister(
+    account: SipAccount,
+    secret: AccountSecret,
+    line: Line,
+    connectionTimeout: number,
+    retryOnDrop: boolean,
+  ): Promise<RegisterResult> {
+    const server = await this.serverFor(account);
+    const uri = UserAgent.makeURI(`sip:${encodeURIComponent(account.username)}@${account.domain}`);
+    if (!uri) throw new Error("The SIP address is not valid.");
+    let settle: (result: RegisterResult) => void = () => undefined;
+    const outcome = new Promise<RegisterResult>((resolve) => {
+      settle = resolve;
+    });
+    let settled = false;
+    const finish = (result: RegisterResult) => {
+      if (settled) return;
+      settled = true;
+      settle(result);
+    };
+    const userAgent = new UserAgent({
+      uri,
+      authorizationUsername: account.authUsername.trim() || account.username,
+      authorizationPassword: secret.sipPassword,
+      displayName: account.displayName.trim() || account.username,
+      contactName: account.username,
+      forceRport: true,
+      logConfiguration: false,
+      logBuiltinEnabled: false,
+      logLevel: "error",
+      logConnector: (level, _category, _label, content) => {
+        if (level !== "error") return;
+        console.error(
+          content.replace(/authorizationPassword["']?\s*[:=]\s*\S+/gi, "authorizationPassword=[redacted]"),
+        );
+      },
+      userAgentString: "NodePhone/0.1.0",
+      sipExtension100rel: SIPExtension.Supported,
+      sipExtensionReplaces: SIPExtension.Supported,
+      transportOptions: { server, connectionTimeout, traceSip: false },
+      sessionDescriptionHandlerFactoryOptions: {
+        iceGatheringTimeout: 4000,
+        peerConnectionConfiguration: { iceServers: iceServers(account, secret) },
+      },
+      delegate: {
+        onInvite: (invitation) => this.onInvite(account, invitation),
+        onNotify: (notification) => this.onMessageWaiting(account.id, notification),
+        onDisconnect: (error) => {
+          if (line.closing || line.authBlocked) return;
           void this.releasePresence(account.id);
-          this.armRetry(account.id, "Registration ended.");
+          if (line.probing || !retryOnDrop) {
+            finish("failed");
+            return;
+          }
+          this.armRetry(account.id, error ? "The signaling connection dropped." : "Disconnected.");
+        },
+      },
+    });
+    const registerer = new Registerer(userAgent, {
+      expires: account.expires,
+      refreshFrequency: 80,
+      logConfiguration: false,
+      registrar: UserAgent.makeURI(`sip:${account.domain}`),
+    });
+    line.userAgent = userAgent;
+    line.registerer = registerer;
+    registerer.stateChange.addListener((state) => {
+      if (line.closing) return;
+      if (state === RegistererState.Registered) {
+        this.markRegistered(line);
+        finish("registered");
+      } else if (state === RegistererState.Unregistered && !line.authBlocked && !line.closing) {
+        void this.releasePresence(account.id);
+        if (line.probing || !retryOnDrop) {
+          finish("failed");
+          return;
         }
-      });
+        this.armRetry(account.id, "Registration ended.");
+      }
+    });
+    try {
       await userAgent.start();
       await registerer.register({
         requestDelegate: {
           onAccept: () => {
             if (line.closing) return;
             this.markRegistered(line);
+            finish("registered");
           },
           onReject: (response) => {
             const code = response.message.statusCode ?? 0;
@@ -894,17 +1003,39 @@ export class SipClientManager {
             if (isAuthFailure(code)) {
               line.authBlocked = true;
               this.setLine(account.id, "auth-failed", detail);
+              finish("auth-failed");
               return;
             }
-            this.armRetry(account.id, detail);
+            this.setLine(account.id, "unregistered", detail);
+            if (!line.probing && retryOnDrop) this.armRetry(account.id, detail);
+            finish("failed");
           },
         },
       });
     } catch (error) {
-      if (line.closing) return;
+      if (line.closing) return "failed";
       void this.releasePresence(account.id);
-      this.armRetry(account.id, error instanceof Error ? error.message : "Registration failed.");
+      const detail = error instanceof Error ? error.message : "Registration failed.";
+      this.setLine(account.id, "unregistered", detail);
+      finish("failed");
     }
+    const timer = setTimeout(() => finish("failed"), (connectionTimeout + 4) * 1000);
+    const result = await outcome;
+    clearTimeout(timer);
+    return result;
+  }
+
+  private async stopAttempt(line: Line): Promise<void> {
+    const agent = line.userAgent;
+    line.userAgent = undefined;
+    line.registerer = undefined;
+    if (agent && agent.state === UserAgentState.Started) {
+      await Promise.race([
+        agent.stop().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
+    }
+    await window.sipDesktop.bridge.stop(line.account.id).catch(() => undefined);
   }
 
   private async unregister(accountId: string): Promise<void> {
@@ -1287,7 +1418,7 @@ export class SipClientManager {
       existing.account = account;
       return existing;
     }
-    const line: Line = { account, attempt: 0, authBlocked: false, closing: false };
+    const line: Line = { account, attempt: 0, authBlocked: false, closing: false, probing: false };
     this.lines.set(account.id, line);
     return line;
   }

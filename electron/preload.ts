@@ -17,6 +17,13 @@ const sipDesktop: SipDesktopApi = {
     list: () => ipcRenderer.invoke(Ipc.accountsList),
     save: (draft) => ipcRenderer.invoke(Ipc.accountsSave, draft),
     remove: (id) => ipcRenderer.invoke(Ipc.accountsRemove, id),
+    remember: (id, remembered) => ipcRenderer.invoke(Ipc.accountsRemember, { id, ...remembered }),
+  },
+  sip: {
+    lookup: (domain) => ipcRenderer.invoke(Ipc.sipLookup, domain),
+  },
+  invites: {
+    redeem: (inviteUrl) => ipcRenderer.invoke(Ipc.invitesRedeem, inviteUrl),
   },
   credentials: {
     get: (accountId) => ipcRenderer.invoke(Ipc.credentialsGet, accountId),
@@ -75,6 +82,10 @@ const sipDesktop: SipDesktopApi = {
     onShutdown: (listener) => listen(IpcEvent.shutdown, () => listener()),
     onNotificationAction: (listener) =>
       listen(IpcEvent.notificationAction, (payload) => listener(payload as NotificationActionPayload)),
+    onProvision: (listener) =>
+      listen(IpcEvent.provision, (payload) => {
+        if (typeof payload === "string" && payload.trim()) listener(payload);
+      }),
   },
 };
 

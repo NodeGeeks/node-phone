@@ -29,6 +29,10 @@ test("dial URIs, labels, and signaling targets follow the account", () => {
   assert.equal(accountLabel(account), "Agent");
   assert.equal(webSocketUrl(account), "ws://127.0.0.1:5066");
   assert.deepEqual(signalingTarget({ ...account, transport: "udp", websocketUrl: "" }), { host: "127.0.0.1", port: 5060 });
+  assert.deepEqual(
+    signalingTarget({ ...account, transport: "tls", websocketUrl: "", signalingHost: "sip.example.com", signalingPort: 5061 }),
+    { host: "sip.example.com", port: 5061 },
+  );
 });
 
 test("SIP status text distinguishes auth failures", () => {

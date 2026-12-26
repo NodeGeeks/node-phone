@@ -18,6 +18,7 @@ import {
   type CallLogEntry,
   type CallRecordsSettings,
   type Contact,
+  type RememberedConnection,
   type SettingsPatch,
   type SipAccount,
   type SipAccountDraft,
@@ -48,6 +49,9 @@ interface StoredAccount {
   turnUrls: string[];
   tlsVerify: boolean;
   voicemailNumber?: string;
+  signalingHost?: string;
+  signalingPort?: number;
+  autoDiscover?: boolean;
   hasPassword: boolean;
   hasTurnCredential: boolean;
 }
@@ -91,6 +95,9 @@ export class PhoneStore {
     return this.store.get("accounts").map((account) => ({
       ...account,
       voicemailNumber: voicemailNumberOf(account.voicemailNumber),
+      signalingHost: typeof account.signalingHost === "string" ? account.signalingHost : "",
+      signalingPort: validPort(account.signalingPort) ? account.signalingPort : 0,
+      autoDiscover: account.autoDiscover === true,
       hasPassword: Boolean(secrets[account.id]) && account.hasPassword,
       hasTurnCredential: Boolean(secrets[account.id]) && account.hasTurnCredential,
     }));
@@ -134,6 +141,9 @@ export class PhoneStore {
       turnUrls: draft.turnUrls,
       tlsVerify: draft.tlsVerify,
       voicemailNumber: draft.voicemailNumber.trim(),
+      signalingHost: (draft.signalingHost ?? "").trim(),
+      signalingPort: validPort(draft.signalingPort) ? draft.signalingPort : 0,
+      autoDiscover: draft.autoDiscover === true,
       hasPassword: Boolean(nextSecret.sipPassword),
       hasTurnCredential: Boolean(nextSecret.turnCredential),
     };
@@ -143,6 +153,24 @@ export class PhoneStore {
     if (next.length > 20) throw new Error("Twenty accounts is the maximum.");
     this.store.set("secrets", secrets);
     this.store.set("accounts", next);
+    return this.listAccounts();
+  }
+
+  rememberConnection(id: string, remembered: RememberedConnection): SipAccount[] {
+    const accounts = this.store.get("accounts");
+    const existing = accounts.find((account) => account.id === id);
+    if (!existing) throw new Error("That account is not on this phone.");
+    const stored: StoredAccount = {
+      ...existing,
+      transport: remembered.transport,
+      signalingHost: remembered.signalingHost.trim(),
+      signalingPort: validPort(remembered.signalingPort) ? remembered.signalingPort : 0,
+      websocketUrl: remembered.websocketUrl.trim(),
+    };
+    this.store.set(
+      "accounts",
+      accounts.map((account) => (account.id === id ? stored : account)),
+    );
     return this.listAccounts();
   }
 
@@ -421,6 +449,10 @@ function publicCallControl(value: Partial<CallControlSettings> | undefined): Cal
     port: typeof port === "number" && port >= 1024 && port <= 65535 ? port : defaults.port,
     hasToken: value?.hasToken === true,
   };
+}
+
+function validPort(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
 function publicCallRecords(value: Partial<CallRecordsSettings> | undefined): CallRecordsSettings {

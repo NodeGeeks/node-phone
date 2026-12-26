@@ -20,7 +20,18 @@ import { listCallRecordings, parseRecordingSave, recordingsFolder, saveCallRecor
 import { phoneIcon } from "./icon";
 import { PhoneStore } from "./persistence";
 import { SipTransportBridge } from "./sip-transport-bridge";
-import { asAccountDraft, asCallLog, asContact, asId, asSettingsPatch, asWatchedExtension } from "./validate";
+import { lookupSipServer } from "./sip-dns";
+import { redeemInvite } from "./invite";
+import {
+  asAccountDraft,
+  asCallLog,
+  asContact,
+  asId,
+  asLookupDomain,
+  asRememberedConnection,
+  asSettingsPatch,
+  asWatchedExtension,
+} from "./validate";
 import { Ipc, IpcEvent } from "../shared/ipc";
 import type { BridgeStartRequest, IncomingCallNotice, SipTransport } from "../shared/types";
 
@@ -43,6 +54,7 @@ const callControlWaiters = new Map<string, { timer: ReturnType<typeof setTimeout
 let allowQuit = false;
 let quitScheduled = false;
 let missedCount = 0;
+let pendingProvision = "";
 const bridges = new Map<string, SipTransportBridge>();
 const notices = new Map<string, Notification>();
 
@@ -67,6 +79,11 @@ async function boot(): Promise<void> {
   );
 
   await app.whenReady();
+  if (process.defaultApp) {
+    if (process.argv.length >= 2) app.setAsDefaultProtocolClient("nodephone", process.execPath, [path.resolve(process.argv[1] ?? "")]);
+  } else {
+    app.setAsDefaultProtocolClient("nodephone");
+  }
   store = new PhoneStore();
   callRecords = new CallRecordsSync(async () => {
     if (!store) return null;
@@ -84,7 +101,19 @@ async function boot(): Promise<void> {
   createTray();
   powerMonitor.on("resume", () => broadcast(IpcEvent.resume));
   app.on("activate", () => showWindow());
-  app.on("second-instance", () => showWindow());
+  app.on("second-instance", (_event, argv) => {
+    showWindow();
+    const payload = Array.isArray(argv)
+      ? argv.find((item) => /^nodephone:/i.test(item) || /^https?:\/\//i.test(item))
+      : undefined;
+    if (payload) deliverProvision(payload);
+  });
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    deliverProvision(url);
+  });
+  const launched = process.argv.find((item) => /^nodephone:/i.test(item));
+  if (launched) pendingProvision = launched;
   app.on("before-quit", (event) => {
     if (allowQuit) return;
     event.preventDefault();
@@ -111,7 +140,13 @@ function createWindow(): void {
     },
   });
   mainWindow = window;
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    window.show();
+    if (pendingProvision) {
+      deliverProvision(pendingProvision);
+      pendingProvision = "";
+    }
+  });
   window.on("close", (event) => {
     if (allowQuit) return;
     event.preventDefault();
@@ -158,6 +193,17 @@ function showWindow(): void {
   mainWindow?.focus();
 }
 
+function deliverProvision(payload: string): void {
+  const trimmed = payload.trim();
+  if (!trimmed) return;
+  if (!mainWindow || mainWindow.webContents.isDestroyed()) {
+    pendingProvision = trimmed;
+    return;
+  }
+  showWindow();
+  mainWindow.webContents.send(IpcEvent.provision, trimmed);
+}
+
 function requestQuit(): void {
   if (quitScheduled) return;
   quitScheduled = true;
@@ -175,7 +221,7 @@ function broadcast(channel: string, payload?: unknown): void {
 }
 
 function installPermissions(): void {
-  const allowed = new Set(["media", "mediaKeySystem", "notifications", "audioCapture", "speaker-selection"]);
+  const allowed = new Set(["media", "camera", "mediaKeySystem", "notifications", "audioCapture", "speaker-selection"]);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(allowed.has(permission));
   });
@@ -206,6 +252,12 @@ function installIpc(): void {
     await stopBridge(id);
     return phone().removeAccount(id);
   });
+  handle(Ipc.accountsRemember, (payload) => {
+    const parsed = asRememberedConnection(payload);
+    return phone().rememberConnection(parsed.id, parsed.remembered);
+  });
+  handle(Ipc.sipLookup, (payload) => lookupSipServer(asLookupDomain(payload)));
+  handle(Ipc.invitesRedeem, (payload) => redeemInvite(payload));
   handle(Ipc.credentialsGet, (payload) => phone().getSecret(asId(payload)));
   handle(Ipc.contactsList, () => phone().listContacts());
   handle(Ipc.contactsSave, (payload) => phone().saveContact(asContact(payload)));

@@ -35,7 +35,7 @@
     <main id="main" class="wrap doc">
       <nav class="toc" aria-label="Tutorial sections">
         <a href="#install">Install and run</a>
-        <a href="#account">Add a SIP account</a>
+        <a href="#account">Sign in to a PBX</a>
         <a href="#transports">Choose a transport</a>
         <a href="#register">Confirm registration</a>
         <a href="#audio">Audio devices</a>
@@ -66,21 +66,36 @@ npm run dev</code></pre>
         </p>
         <p>Other useful scripts: <code>npm run typecheck</code>, <code>npm run lint</code>, <code>npm test</code>, <code>npm run build</code>.</p>
 
-        <h2 id="account">2. Add a SIP account</h2>
-        <p>Open <strong>Settings</strong>, then <strong>Add</strong> under Accounts. Username and SIP domain are required. A password is required for a new account.</p>
+        <h2 id="account">2. Sign in to a PBX</h2>
+        <p>
+          The first screen asks you to open an invite link or scan a QR code.
+          The invite is a one-time portal URL such as <code>http://127.0.0.1:8787/i/{token}</code>.
+          The QR code encodes that URL. NodePhone redeems the invite once, receives the SIP account, and registers,
+          so you do not need to know the PBX domain or password.
+          A <code>nodephone://invite?url=</code> link is accepted only when it points at that same one-time invite.
+          The SIP password is not placed in the invite URL or the QR code.
+          NodePhone looks up the server with SIP DNS and tries WSS, then TLS, then UDP.
+          The domain, extension, and password form is still available as a fallback.
+        </p>
+        <p>
+          Advanced fields stay hidden until registration fails. After a failure the screen shows the error and those fields,
+          including transport, port, WebSocket URL, authorization ID, STUN, and TURN.
+          The last successful transport and port are remembered for the next launch.
+        </p>
         <table>
           <thead>
             <tr><th>Field</th><th>What to enter</th></tr>
           </thead>
           <tbody>
-            <tr><td>Display name</td><td>Shown in the account picker. Optional.</td></tr>
-            <tr><td>SIP username</td><td>The extension or trunk user, for example <code>1001</code>.</td></tr>
-            <tr><td>Authorization ID</td><td>Leave empty to use the SIP username. Fill it when the registrar’s auth user differs.</td></tr>
-            <tr><td>Password</td><td>Stored with Electron <code>safeStorage</code>, not in the settings file. Leave blank later to keep the saved password.</td></tr>
-            <tr><td>SIP domain</td><td>Registrar host, for example <code>pbx.example.com</code> or <code>127.0.0.1</code>.</td></tr>
+            <tr><td>Invite link or QR payload</td><td>Primary sign-in. Paste, open, or scan the one-time portal URL. NodePhone redeems it and registers the extension.</td></tr>
+            <tr><td>PBX domain</td><td>Fallback. Registrar host, for example <code>pbx.example.com</code> or <code>127.0.0.1</code>.</td></tr>
+            <tr><td>Extension</td><td>Fallback. The extension or trunk user, for example <code>1001</code>.</td></tr>
+            <tr><td>Password</td><td>Fallback, or returned once by the redeemed invite. Stored with Electron <code>safeStorage</code>, not in the settings file.</td></tr>
+            <tr><td>Display name</td><td>Advanced. Shown in the account picker. Optional.</td></tr>
+            <tr><td>Authorization ID</td><td>Advanced. Leave empty to use the extension.</td></tr>
             <tr><td>Voicemail number</td><td>Starts as <code>*97</code>. Clear it to keep the waiting indicator without dialing.</td></tr>
             <tr><td>Outbound proxy</td><td>Optional host or <code>host:port</code> for an SBC or trunk.</td></tr>
-            <tr><td>Transport</td><td>UDP, TCP, TLS, WS, or WSS. See the next section.</td></tr>
+            <tr><td>Transport</td><td>UDP, TCP, TLS, WS, or WSS. Used after a failure or when a payload names one.</td></tr>
             <tr><td>Registration expiry</td><td>Default <code>300</code> seconds. Allowed range is 60 to 86400.</td></tr>
             <tr><td>STUN servers</td><td>Default <code>stun:stun.l.google.com:19302</code>. One URI per line.</td></tr>
             <tr><td>TURN URLs, username, credential</td><td>Optional. The credential is stored with the SIP password.</td></tr>
@@ -196,13 +211,9 @@ npm run dev</code></pre>
             <tr><th>Field</th><th>Value</th></tr>
           </thead>
           <tbody>
-            <tr><td>SIP username</td><td><code>1001</code> or <code>1002</code></td></tr>
-            <tr><td>Authorization ID</td><td>empty</td></tr>
+            <tr><td>PBX domain</td><td><code>127.0.0.1</code></td></tr>
+            <tr><td>Extension</td><td><code>1001</code> or <code>1002</code></td></tr>
             <tr><td>Password</td><td>the lab password above</td></tr>
-            <tr><td>SIP domain</td><td><code>127.0.0.1</code></td></tr>
-            <tr><td>Outbound proxy</td><td>empty</td></tr>
-            <tr><td>Transport</td><td>UDP</td></tr>
-            <tr><td>WebSocket URL</td><td>empty</td></tr>
           </tbody>
         </table>
         <p>

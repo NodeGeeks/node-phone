@@ -20,14 +20,20 @@ const DISPOSITIONS: CallDisposition[] = ["answered", "missed", "declined", "canc
 
 export function asAccountDraft(input: unknown): SipAccountDraft {
   const record = asRecord(input, "account");
-  const transport = asString(record.transport, "transport", 8).toLowerCase();
+  const transport = asString(record.transport ?? "wss", "transport", 8).toLowerCase();
   if (!TRANSPORTS.includes(transport as SipTransport)) {
     throw new Error("Transport must be UDP, TCP, TLS, WS, or WSS.");
   }
   const stunServers = asStringList(record.stunServers, "stunServers", 8, 256);
   const turnUrls = asStringList(record.turnUrls, "turnUrls", 4, 256);
-  const expires = asNumber(record.expires, "expires");
+  const expires = record.expires === undefined ? 300 : asNumber(record.expires, "expires");
   if (expires < 60 || expires > 86_400) throw new Error("Registration expiry must be between 60 and 86400 seconds.");
+  const signalingPort = record.signalingPort === undefined || record.signalingPort === null || record.signalingPort === ""
+    ? 0
+    : asNumber(record.signalingPort, "signalingPort");
+  if (signalingPort !== 0 && (!Number.isInteger(signalingPort) || signalingPort < 1 || signalingPort > 65535)) {
+    throw new Error("Signaling port must be between 1 and 65535.");
+  }
   return {
     id: optionalString(record.id, "id", 80),
     enabled: record.enabled !== false,
@@ -43,6 +49,9 @@ export function asAccountDraft(input: unknown): SipAccountDraft {
     turnUrls,
     tlsVerify: record.tlsVerify !== false,
     voicemailNumber: asVoicemailNumber(record.voicemailNumber),
+    signalingHost: asString(record.signalingHost ?? "", "signalingHost", 253),
+    signalingPort,
+    autoDiscover: record.autoDiscover === true,
     password: optionalString(record.password, "password", 256),
     turnUsername: optionalString(record.turnUsername, "turnUsername", 256),
     turnCredential: optionalString(record.turnCredential, "turnCredential", 256),
@@ -152,6 +161,34 @@ function asCallRecords(input: unknown): CallRecordsSettingsPatch {
 
 export function asId(input: unknown): string {
   return asString(input, "id", 80);
+}
+
+export function asLookupDomain(input: unknown): string {
+  return asString(input, "domain", 253).trim();
+}
+
+export function asRememberedConnection(input: unknown): {
+  id: string;
+  remembered: { transport: SipTransport; signalingHost: string; signalingPort: number; websocketUrl: string };
+} {
+  const record = asRecord(input, "connection");
+  const transport = asString(record.transport, "transport", 8).toLowerCase();
+  if (!TRANSPORTS.includes(transport as SipTransport)) {
+    throw new Error("Transport must be UDP, TCP, TLS, WS, or WSS.");
+  }
+  const signalingPort = asNumber(record.signalingPort, "signalingPort");
+  if (!Number.isInteger(signalingPort) || signalingPort < 0 || signalingPort > 65535) {
+    throw new Error("Signaling port must be between 0 and 65535.");
+  }
+  return {
+    id: asId(record.id),
+    remembered: {
+      transport: transport as SipTransport,
+      signalingHost: asString(record.signalingHost ?? "", "signalingHost", 253),
+      signalingPort,
+      websocketUrl: asString(record.websocketUrl ?? "", "websocketUrl", 2048),
+    },
+  };
 }
 
 function asAudio(input: unknown): AudioPrefs {

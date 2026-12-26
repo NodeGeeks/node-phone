@@ -8,6 +8,15 @@ export default tseslint.config(
     ignores: ["out/**", "out-test/**", "out-e2e/**", "coverage/**", "dist/**", "node_modules/**", "infra/**", "eslint.config.js"],
   },
   {
+    files: ["docs/**/*.js"],
+    languageOptions: {
+      globals: {
+        document: "readonly",
+        window: "readonly",
+      },
+    },
+  },
+  {
     files: ["scripts/**/*.mjs"],
     languageOptions: {
       globals: {
