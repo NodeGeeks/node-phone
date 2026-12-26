@@ -1,5 +1,7 @@
 # Call records stack
 
+The admin portal stack is separate: [`admin-template.yaml`](admin-template.yaml) and [`../admin/README.md`](../admin/README.md). Do not deploy either stack from this repository's automation.
+
 This stack stores one record per phone call so the softphone and other applications can create it when a call starts and update it until the call ends. It is a single CloudFormation stack: a DynamoDB table and an HTTP API (API Gateway + Node.js 20 Lambda). Every route requires IAM authentication (SigV4). There is no public route and no API key.
 
 The Electron softphone is not part of this stack. A client that can sign requests calls the API directly.
