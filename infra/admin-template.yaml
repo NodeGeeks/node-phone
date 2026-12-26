@@ -1,0 +1,377 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  NodePhone admin portal. Cognito sign-in (optional Microsoft, Google, or
+  Okta), a DynamoDB table for PBX connections and one-time invites, and an
+  HTTP API plus Lambda that serves the portal. This stack does not deploy a
+  PBX or the call-records backend.
+
+# Build the TypeScript Lambda before packaging this template:
+#   ./admin/scripts/build.sh
+# CodeUri admin/lambda/dist is the directory that script writes.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Portal
+        Parameters:
+          - NamePrefix
+          - AdminEmail
+      - Label:
+          default: Company sign-in
+        Parameters:
+          - GoogleClientId
+          - GoogleClientSecret
+          - MicrosoftTenantId
+          - MicrosoftClientId
+          - MicrosoftClientSecret
+          - OktaIssuer
+          - OktaClientId
+          - OktaClientSecret
+    ParameterLabels:
+      NamePrefix:
+        default: Name prefix
+      AdminEmail:
+        default: First admin email
+
+Parameters:
+  NamePrefix:
+    Type: String
+    Default: nodephone
+    MinLength: 1
+    MaxLength: 21
+    AllowedPattern: "^[a-z][a-z0-9-]{0,20}$"
+    ConstraintDescription: Use 1-21 characters, lowercase letters, digits, and hyphens, starting with a letter.
+    Description: Prefix for the DynamoDB table, HTTP API, Lambda, and Cognito names.
+  AdminEmail:
+    Type: String
+    Default: ""
+    Description: Optional email for the first Cognito admin user. Leave blank to add users after deploy.
+  GoogleClientId:
+    Type: String
+    Default: ""
+    Description: Google OAuth client id. Leave blank to skip Google sign-in.
+  GoogleClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Google OAuth client secret.
+  MicrosoftTenantId:
+    Type: String
+    Default: ""
+    Description: Microsoft Entra tenant id. Leave blank to skip Microsoft sign-in.
+  MicrosoftClientId:
+    Type: String
+    Default: ""
+    Description: Microsoft application client id.
+  MicrosoftClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Microsoft application client secret.
+  OktaIssuer:
+    Type: String
+    Default: ""
+    Description: Okta issuer URL, for example https://example.okta.com/oauth2/default. Leave blank to skip Okta.
+  OktaClientId:
+    Type: String
+    Default: ""
+    Description: Okta application client id.
+  OktaClientSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Okta application client secret.
+
+Conditions:
+  HasAdminEmail: !Not [!Equals [!Ref AdminEmail, ""]]
+  HasGoogle: !Not [!Equals [!Ref GoogleClientId, ""]]
+  HasMicrosoft: !Not [!Equals [!Ref MicrosoftClientId, ""]]
+  HasOkta: !Not [!Equals [!Ref OktaClientId, ""]]
+
+Resources:
+  AdminTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${NamePrefix}-admin"
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  EncryptionSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${NamePrefix}-admin-encryption"
+      Description: AES key material for PBX client secrets and SIP passwords stored by the admin portal.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${NamePrefix}-admin"
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          Required: true
+          Mutable: true
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: admins
+      UserPoolId: !Ref UserPool
+      Description: NodePhone admin portal operators.
+
+  FirstAdmin:
+    Type: AWS::Cognito::UserPoolUser
+    Condition: HasAdminEmail
+    Properties:
+      UserPoolId: !Ref UserPool
+      Username: !Ref AdminEmail
+      DesiredDeliveryMediums:
+        - EMAIL
+      UserAttributes:
+        - Name: email
+          Value: !Ref AdminEmail
+        - Name: email_verified
+          Value: "true"
+
+  FirstAdminGroup:
+    Type: AWS::Cognito::UserPoolUserToGroupAttachment
+    Condition: HasAdminEmail
+    Properties:
+      GroupName: !Ref AdminGroup
+      UserPoolId: !Ref UserPool
+      Username: !Ref FirstAdmin
+
+  GoogleIdP:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasGoogle
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: Google
+      ProviderType: Google
+      ProviderDetails:
+        client_id: !Ref GoogleClientId
+        client_secret: !Ref GoogleClientSecret
+        authorize_scopes: openid email profile
+      AttributeMapping:
+        email: email
+        name: name
+        username: sub
+
+  MicrosoftIdP:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasMicrosoft
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: Microsoft
+      ProviderType: OIDC
+      ProviderDetails:
+        client_id: !Ref MicrosoftClientId
+        client_secret: !Ref MicrosoftClientSecret
+        attributes_request_method: GET
+        oidc_issuer: !Sub "https://login.microsoftonline.com/${MicrosoftTenantId}/v2.0"
+        authorize_scopes: openid email profile
+      AttributeMapping:
+        email: email
+        name: name
+        username: sub
+
+  OktaIdP:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasOkta
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: Okta
+      ProviderType: OIDC
+      ProviderDetails:
+        client_id: !Ref OktaClientId
+        client_secret: !Ref OktaClientSecret
+        attributes_request_method: GET
+        oidc_issuer: !Ref OktaIssuer
+        authorize_scopes: openid email profile
+      AttributeMapping:
+        email: email
+        name: name
+        username: sub
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "${NamePrefix}-admin"
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      SupportedIdentityProviders: !Split
+        - ","
+        - !Sub
+          - "COGNITO${Google}${Microsoft}${Okta}"
+          - Google: !If [HasGoogle, ",Google", ""]
+            Microsoft: !If [HasMicrosoft, ",Microsoft", ""]
+            Okta: !If [HasOkta, ",Okta", ""]
+      CallbackURLs:
+        - !Sub "https://${AdminApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/"
+      LogoutURLs:
+        - !Sub "https://${AdminApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/"
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub "${NamePrefix}-admin-${AWS::AccountId}"
+      UserPoolId: !Ref UserPool
+
+  AdminFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: admin-portal
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                Resource: !GetAtt AdminTable.Arn
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref EncryptionSecret
+
+  AdminFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${NamePrefix}-admin"
+      Runtime: nodejs20.x
+      Architectures:
+        - arm64
+      Handler: index.handler
+      CodeUri: ../admin/lambda/dist
+      MemorySize: 256
+      Timeout: 20
+      Role: !GetAtt AdminFunctionRole.Arn
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref AdminTable
+          ENCRYPTION_SECRET_ARN: !Ref EncryptionSecret
+          AUTH_MODE: cognito
+          COGNITO_REGION: !Ref AWS::Region
+          COGNITO_USER_POOL_ID: !Ref UserPool
+          COGNITO_CLIENT_ID: !Ref UserPoolClient
+          COGNITO_DOMAIN: !Sub "${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
+          COGNITO_PROVIDERS: !Sub
+            - "${Google}${Microsoft}${Okta}"
+            - Google: !If [HasGoogle, "Google,", ""]
+              Microsoft: !If [HasMicrosoft, "Microsoft,", ""]
+              Okta: !If [HasOkta, "Okta", ""]
+          PUBLIC_BASE_URL: !Sub "https://${AdminApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+
+  AdminApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${NamePrefix}-admin"
+      ProtocolType: HTTP
+
+  AdminIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref AdminApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt AdminFunction.Arn
+      PayloadFormatVersion: "2.0"
+
+  AdminDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref AdminApi
+      RouteKey: "$default"
+      AuthorizationType: NONE
+      Target: !Sub "integrations/${AdminIntegration}"
+
+  AdminStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref AdminApi
+      StageName: "$default"
+      AutoDeploy: true
+
+  AdminInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref AdminFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${AdminApi}/*"
+
+  AdminLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${NamePrefix}-admin"
+      RetentionInDays: 30
+
+Outputs:
+  PortalUrl:
+    Description: Admin portal URL. Open this after deploy. The stack is not deployed by this repository.
+    Value: !Sub "https://${AdminApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/"
+  ApiEndpoint:
+    Description: Same origin as PortalUrl. Invite links are {PortalUrl}i/{token}.
+    Value: !Sub "https://${AdminApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}"
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Value: !Sub "${UserPoolDomain}.auth.${AWS::Region}.amazoncognito.com"
+  TableName:
+    Value: !Ref AdminTable
