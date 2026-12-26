@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { E2eHarness, registerAccount } from "./harness";
+import { E2eHarness, inviteUrl, registerAccount } from "./harness";
 
 const electronPath = createRequire(import.meta.url)("electron") as string;
 
@@ -144,7 +144,7 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     await page.getByRole("button", { name: "Off" }).first().click();
     await page.getByRole("button", { name: "On", exact: true }).waitFor();
 
-    await registerAccount(page, {
+    await registerAccount(page, harness, {
       username: "1001",
       password: "secret-1001",
       displayName: "Agent",
@@ -153,17 +153,25 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
 
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("button", { name: "Add" }).click();
-    await page.getByLabel("SIP username").fill("");
-    await page.getByLabel("SIP domain").fill("127.0.0.1");
-    await page.locator("form").filter({ has: page.getByLabel("SIP username") }).getByRole("button", { name: "Save" }).click();
-    await page.getByText(/Username|required|could not be saved|Transport|password/i).waitFor({ timeout: 8_000 }).catch(() => undefined);
+    await page.getByRole("button", { name: "Enter PBX details instead" }).click();
+    await page.getByLabel("Extension").fill("");
+    await page.getByLabel("PBX domain").fill("127.0.0.1");
+    await page.locator("form").filter({ has: page.getByLabel("Extension") }).getByRole("button", { name: "Connect" }).click();
+    await page.getByText(/Extension|required|could not be saved|password|domain/i).waitFor({ timeout: 8_000 }).catch(() => undefined);
     await page.getByRole("button", { name: "Close" }).click();
 
     await page.getByRole("button", { name: "Add" }).click();
+    await page.getByLabel("Invite link or QR payload").fill(
+      inviteUrl(harness, {
+        username: "1004",
+        password: "wrong-password",
+        displayName: "Tls",
+        websocketUrl: harness.pbx.wsUrl,
+      }),
+    );
+    await page.getByRole("button", { name: "Use invite" }).click();
+    await page.getByText(/Auth failed|Forbidden|401|403|Registration failed/).first().waitFor({ timeout: 20_000 });
     await page.getByLabel("Display name").fill("Tls");
-    await page.getByLabel("SIP username").fill("1001");
-    await page.getByLabel("Password").fill("secret-1001");
-    await page.getByLabel("SIP domain").fill("127.0.0.1");
     await page.getByLabel("Authorization ID").fill("1001");
     await page.getByLabel("Voicemail number").fill("");
     await page.getByLabel("Outbound proxy").fill("127.0.0.1");
@@ -175,6 +183,8 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     await page.getByLabel("TURN username").fill("turn");
     await page.getByLabel("TURN credential").fill("turn-secret");
     await page.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: /Tls 1004@/ }).click();
+    await page.getByRole("button", { name: "Delete" }).click();
 
     await page.getByLabel("Call audio").selectOption({ index: 0 });
     await page.getByLabel("Ringer").selectOption({ index: 0 });

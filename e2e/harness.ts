@@ -4,6 +4,7 @@ import path from "node:path";
 import { chromium, _electron as electron, type Browser, type ElectronApplication, type Page, type CDPSession } from "@playwright/test";
 import { FarEndServer } from "./far-end-server";
 import { MockCallRecordsApi } from "./mocks/call-records-api";
+import { MockInvitePortal } from "./mocks/invite-portal";
 import { MockSipPbx } from "./mocks/sip-pbx";
 
 export interface FarEndHandle {
@@ -39,6 +40,7 @@ async function stopPreloadCoverage(page: Page): Promise<unknown> {
 export class E2eHarness {
   readonly pbx = new MockSipPbx();
   readonly records = new MockCallRecordsApi();
+  readonly invites = new MockInvitePortal();
   readonly farEndServer = new FarEndServer();
   readonly userData = mkdtempSync(path.join(os.tmpdir(), "node-phone-e2e-"));
   electronApp?: ElectronApplication;
@@ -49,6 +51,7 @@ export class E2eHarness {
   async start(): Promise<void> {
     await this.pbx.start();
     await this.records.start();
+    await this.invites.start();
     await this.farEndServer.start();
     this.browser = await chromium.launch({
       args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
@@ -171,30 +174,41 @@ export class E2eHarness {
     await this.electronApp?.close().catch(() => undefined);
     await this.browser?.close().catch(() => undefined);
     await this.farEndServer.stop();
+    await this.invites.stop();
     await this.records.stop();
     await this.pbx.stop();
     rmSync(this.userData, { recursive: true, force: true });
   }
 }
 
+export function inviteUrl(
+  harness: E2eHarness,
+  account: { username: string; password: string; displayName?: string; transport?: "WS" | "UDP"; websocketUrl?: string; domain?: string },
+): string {
+  return harness.invites.issue({
+    displayName: account.displayName ?? account.username,
+    username: account.username,
+    password: account.password,
+    domain: account.domain ?? "127.0.0.1",
+    transport: account.transport === "UDP" ? "udp" : "ws",
+    websocketUrl: account.transport === "UDP" ? "" : (account.websocketUrl ?? ""),
+  });
+}
+
 export async function registerAccount(
   page: Page,
+  harness: E2eHarness,
   account: { username: string; password: string; displayName?: string; transport?: "WS" | "UDP"; websocketUrl?: string; domain?: string },
 ): Promise<void> {
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByRole("button", { name: "Add" }).click();
-  await page.getByLabel("Display name").fill(account.displayName ?? account.username);
-  await page.getByLabel("SIP username").fill(account.username);
-  await page.getByLabel("Password").fill(account.password);
-  await page.getByLabel("SIP domain").fill(account.domain ?? "127.0.0.1");
-  await page.getByLabel("Transport").selectOption(account.transport === "UDP" ? "udp" : "ws");
-  if (account.transport !== "UDP") {
-    await page.getByLabel("WebSocket URL").fill(account.websocketUrl ?? "");
+  const firstRun = await page.getByLabel("Invite link or QR payload").count();
+  if (!firstRun) {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Add" }).click();
   }
-  await page.getByLabel("STUN servers").fill("");
-  await page.locator("form").filter({ has: page.getByLabel("SIP username") }).getByRole("button", { name: "Save" }).click();
-  const lamp = account.transport === "UDP" ? "Registered · UDP" : "Registered · WS";
-  await page.getByText(lamp).waitFor({ timeout: 20_000 });
+  await page.getByLabel("Invite link or QR payload").fill(inviteUrl(harness, account));
+  await page.getByRole("button", { name: "Use invite" }).click();
+  await page.getByTitle(/Registered/).or(page.getByText(/Registered ·/)).first().waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Phone" }).waitFor({ timeout: 20_000 });
 }
 
 declare global {
