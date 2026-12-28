@@ -1,6 +1,9 @@
 node_modules/
 infra/lambda/dist/
 infra/packaged.yaml
+infra/admin-packaged.yaml
+admin/lambda/dist/
+admin/node_modules/
 .aws-sam/
 out/
 out-test/

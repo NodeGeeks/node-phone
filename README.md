@@ -46,6 +46,22 @@ On Linux, `dev` and `preview` start a session bus when `DBUS_SESSION_BUS_ADDRESS
 
 `preview` launches the production build. On a machine without a display, run it under `xvfb-run`.
 
+## Admin portal and invites
+
+An admin portal can sync PBX users and issue a one-time invite link or QR code. The link and QR code are a portal URL (`/i/{token}`). They do not contain the SIP password. The phone redeems that URL through the invite API. The user does not type the domain or SIP password.
+
+The portal source is in [`admin/`](admin/). The AWS template is [`infra/admin-template.yaml`](infra/admin-template.yaml). Deploying that stack is a separate operator step. This repository does not deploy it, a PBX, or the call-records backend. Phone invite redemption is a separate change.
+
+Local portal:
+
+```bash
+cd admin
+npm install
+npm start
+```
+
+Open `http://127.0.0.1:8787/`. See [`admin/README.md`](admin/README.md) for sign-in, 3CX XAPI, FreePBX/Asterisk lab-style users, the invite API, and how an admin creates an invite.
+
 ## Accounts
 
 Each account has a display name, SIP username, optional authorization ID, domain, optional outbound proxy, transport, expiry, STUN servers, optional TURN servers, and an optional voicemail number. The voicemail number starts as `*97`. Clear it to keep the waiting indicator without dialing.

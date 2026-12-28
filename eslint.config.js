@@ -5,7 +5,7 @@ import reactRefresh from "eslint-plugin-react-refresh";
 
 export default tseslint.config(
   {
-    ignores: ["out/**", "out-test/**", "out-e2e/**", "coverage/**", "dist/**", "node_modules/**", "infra/**", "eslint.config.js"],
+    ignores: ["out/**", "out-test/**", "out-e2e/**", "coverage/**", "dist/**", "node_modules/**", "infra/**", "admin/**", "eslint.config.js"],
   },
   {
     files: ["scripts/**/*.mjs"],
