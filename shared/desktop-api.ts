@@ -14,15 +14,25 @@ import type {
   IncomingCallNotice,
   NotificationActionPayload,
   SettingsPatch,
+  RememberedConnection,
   SipAccount,
   SipAccountDraft,
+  SipLookupResult,
 } from "./types";
+import type { InviteAccount } from "./invite";
 
 export interface SipDesktopApi {
   accounts: {
     list: () => Promise<SipAccount[]>;
     save: (draft: SipAccountDraft) => Promise<SipAccount[]>;
     remove: (id: string) => Promise<SipAccount[]>;
+    remember: (id: string, remembered: RememberedConnection) => Promise<SipAccount[]>;
+  };
+  sip: {
+    lookup: (domain: string) => Promise<SipLookupResult>;
+  };
+  invites: {
+    redeem: (inviteUrl: string) => Promise<InviteAccount>;
   };
   credentials: {
     get: (accountId: string) => Promise<AccountSecret | null>;
@@ -74,5 +84,6 @@ export interface SipDesktopApi {
     onResume: (listener: () => void) => () => void;
     onShutdown: (listener: () => void) => () => void;
     onNotificationAction: (listener: (payload: NotificationActionPayload) => void) => () => void;
+    onProvision: (listener: (payload: string) => void) => () => void;
   };
 }

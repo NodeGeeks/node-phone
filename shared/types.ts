@@ -16,6 +16,12 @@ export interface SipAccount {
   tlsVerify: boolean;
   /** Dialed to check voicemail. Empty means the indicator is shown and nothing is dialed. */
   voicemailNumber: string;
+  /** Last successful signaling host. Empty means the SIP domain or outbound proxy. */
+  signalingHost?: string;
+  /** Last successful signaling port. Zero means the transport default. */
+  signalingPort?: number;
+  /** When true, registration looks up SIP DNS and tries WSS, then TLS, then UDP. */
+  autoDiscover?: boolean;
   hasPassword: boolean;
   hasTurnCredential: boolean;
 }
@@ -36,9 +42,33 @@ export interface SipAccountDraft {
   turnUrls: string[];
   tlsVerify: boolean;
   voicemailNumber: string;
+  signalingHost?: string;
+  signalingPort?: number;
+  autoDiscover?: boolean;
   password?: string;
   turnUsername?: string;
   turnCredential?: string;
+}
+
+export interface SipEndpoint {
+  host: string;
+  port: number;
+}
+
+/** Result of an RFC 3263 lookup plus WSS candidates for the same domain. */
+export interface SipLookupResult {
+  host: string;
+  explicitPort: number | null;
+  wss: SipEndpoint[];
+  tls: SipEndpoint[];
+  udp: SipEndpoint[];
+}
+
+export interface RememberedConnection {
+  transport: SipTransport;
+  signalingHost: string;
+  signalingPort: number;
+  websocketUrl: string;
 }
 
 export interface AccountSecret {

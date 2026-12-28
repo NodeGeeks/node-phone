@@ -35,20 +35,15 @@ Type the password into NodePhone when you add the account. This repo does not st
 
 ## Point NodePhone at the lab
 
-Add an account with:
+Open a one-time invite URL, or choose **Enter PBX details instead** and enter:
 
 | Field | Value |
 | --- | --- |
-| SIP username | `1001` or `1002` |
-| Authorization ID | empty (same as the username) |
+| PBX domain | `127.0.0.1` |
+| Extension | `1001` or `1002` |
 | Password | the password in the table above |
-| SIP domain | `127.0.0.1` |
-| Outbound proxy | empty |
-| Transport | UDP |
 
-Leave the WebSocket URL empty. UDP does not use one.
-
-Choosing UDP starts the local transport bridge (`electron/sip-transport-bridge.ts`). sip.js registers through a loopback WebSocket, and the bridge forwards the datagrams to `127.0.0.1:5060`. The account line should read `Registered · UDP`.
+NodePhone tries WSS, then TLS, then UDP. This lab listens on UDP `5060`, so registration succeeds on UDP and the phone remembers that transport and port. The local transport bridge (`electron/sip-transport-bridge.ts`) forwards the datagrams. The account line should read `Registered · UDP`.
 
 Add both accounts when you want the two extensions registered at once. TURN stays empty. The default STUN server can stay.
 

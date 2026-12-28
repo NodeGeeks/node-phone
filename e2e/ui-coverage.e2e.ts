@@ -93,6 +93,18 @@ test("renderer screens cover remaining UI statements", { timeout: 90_000 }, asyn
           remove: async () => accounts,
         },
         credentials: { get: async () => ({ sipPassword: "secret-1001", turnUsername: "", turnCredential: "" }) },
+        sip: { lookup: async () => ({ host: "127.0.0.1", explicitPort: null, wss: [], tls: [], udp: [] }) },
+        invites: {
+          redeem: async () => ({
+            displayName: "Agent",
+            username: "1001",
+            authUsername: "",
+            password: "secret-1001",
+            domain: "127.0.0.1",
+            transport: "ws",
+            websocketUrl: "ws://127.0.0.1:9",
+          }),
+        },
         contacts: { list: async () => [], save: async (contact: unknown) => [contact], remove: async () => [] },
         presence: { list: async () => [], save: async () => [], remove: async () => [] },
         history: {

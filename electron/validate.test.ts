@@ -15,6 +15,10 @@ test("account drafts keep a blank voicemail number and reject a bad transport", 
   assert.equal(draft.transport, "ws");
   assert.equal(draft.voicemailNumber, "");
   assert.throws(() => asAccountDraft({ username: "1001", domain: "x", transport: "smoke", expires: 300 }), /Transport/);
+  const simple = asAccountDraft({ username: "1001", domain: "pbx.example.com", autoDiscover: true });
+  assert.equal(simple.transport, "wss");
+  assert.equal(simple.expires, 300);
+  assert.equal(simple.autoDiscover, true);
 });
 
 test("settings, contacts, history, and watched extensions are checked", () => {

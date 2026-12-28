@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { E2eHarness, registerAccount } from "./harness";
+import { E2eHarness, inviteUrl, registerAccount } from "./harness";
 
 const CONTROL_PORT = 18738;
 
@@ -9,7 +9,7 @@ test("registers, places calls, and covers recording, voicemail, conference, pres
   await harness.start();
   try {
     const page = await harness.launchPhone();
-    await registerAccount(page, {
+    await registerAccount(page, harness, {
       username: "1001",
       password: "secret-1001",
       displayName: "Agent",
@@ -327,24 +327,15 @@ test("registers, places calls, and covers recording, voicemail, conference, pres
 
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("button", { name: "Add" }).click();
-    await page.getByLabel("Display name").fill("Second");
-    await page.getByLabel("SIP username").fill("1003");
-    await page.getByLabel("Authorization ID").fill("1003");
-    await page.getByLabel("Password").fill("secret-1003");
-    await page.getByRole("button", { name: "Show", exact: true }).click();
-    await page.getByLabel("SIP domain").fill("127.0.0.1");
-    await page.getByLabel("Voicemail number").fill("*97");
-    await page.getByLabel("Outbound proxy").fill("");
-    await page.getByLabel("Transport").selectOption("tls");
-    await page.getByLabel("Verify TLS certificate").uncheck();
-    await page.getByLabel("Transport").selectOption("ws");
-    await page.getByLabel("WebSocket URL").fill(harness.pbx.wsUrl);
-    await page.getByLabel("Registration expiry (seconds)").fill("300");
-    await page.getByLabel("STUN servers").fill("");
-    await page.getByLabel("TURN URLs").fill("turn:127.0.0.1:3478");
-    await page.getByLabel("TURN username").fill("turn");
-    await page.getByLabel("TURN credential").fill("turn-secret");
-    await page.locator("form").filter({ has: page.getByLabel("SIP username") }).getByRole("button", { name: "Save" }).click();
+    await page.getByLabel("Invite link or QR payload").fill(
+      inviteUrl(harness, {
+        username: "1003",
+        password: "secret-1003",
+        displayName: "Second",
+        websocketUrl: harness.pbx.wsUrl,
+      }),
+    );
+    await page.getByRole("button", { name: "Use invite" }).click();
     await page.getByText("Registered · WS").nth(1).waitFor({ timeout: 20_000 });
     await page.getByLabel("Outbound account").selectOption({ label: "Second" });
     await page.getByRole("button", { name: "Second" }).click();
@@ -369,26 +360,25 @@ test("a wrong SIP password is reported and UDP registration uses the transport b
   await harness.start();
   try {
     const page = await harness.launchPhone();
-    await page.getByRole("button", { name: "Settings" }).click();
-    await page.getByRole("button", { name: "Add" }).click();
-    await page.getByLabel("Display name").fill("Bad");
-    await page.getByLabel("SIP username").fill("1001");
-    await page.getByLabel("Password").fill("wrong-password");
-    await page.getByLabel("SIP domain").fill("127.0.0.1");
-    await page.getByLabel("Transport").selectOption("ws");
-    await page.getByLabel("WebSocket URL").fill(harness.pbx.wsUrl);
-    await page.getByLabel("STUN servers").fill("");
-    await page.locator("form").filter({ has: page.getByLabel("SIP username") }).getByRole("button", { name: "Save" }).click();
-    await page.getByText(/Auth failed|Forbidden|401|403/).waitFor({ timeout: 20_000 });
+    await page.getByLabel("Invite link or QR payload").fill(
+      inviteUrl(harness, {
+        username: "1001",
+        password: "wrong-password",
+        displayName: "Bad",
+        websocketUrl: harness.pbx.wsUrl,
+      }),
+    );
+    await page.getByRole("button", { name: "Use invite" }).click();
+    await page.getByText(/Auth failed|Forbidden|401|403/).first().waitFor({ timeout: 20_000 });
+    await page.getByLabel("Transport").waitFor({ timeout: 8_000 });
 
-    await page.getByRole("button", { name: "Bad 1001@127.0.0.1 · WS" }).click();
     await page.getByLabel("Password").fill("secret-1001");
     await page.getByLabel("Transport").selectOption("udp");
-    await page.getByLabel("SIP domain").fill(`127.0.0.1:${harness.pbx.udpPort}`);
+    await page.getByLabel("PBX domain").fill(`127.0.0.1:${harness.pbx.udpPort}`);
     await page.getByLabel("STUN servers").fill("");
-    await page.locator("form").filter({ has: page.getByLabel("SIP username") }).getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save" }).click();
     try {
-      await page.getByText("Registered · UDP").waitFor({ timeout: 20_000 });
+      await page.getByTitle("Registered · UDP").waitFor({ timeout: 20_000 });
     } catch (error) {
       const detail = await page.locator("body").innerText();
       throw new Error(`UDP registration did not complete.\n${detail}`, { cause: error });

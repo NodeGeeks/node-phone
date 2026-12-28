@@ -13,7 +13,7 @@ This folder is the application. The CloudFormation template is [`infra/admin-tem
    - **FreePBX / Asterisk.** SIP domain and transport, then add users with lab-style credentials (extension, SIP password), the same fields as [`lab/README.md`](../lab/README.md). Optional GraphQL API credentials can sync extensions. This portal does not start Asterisk.
 4. If 3CX conceals `AuthPassword`, the user row says so. Press **Set new secret**, then rotate that secret on the PBX if the connector could not write it.
 5. Press **Create invite**. Copy the link or show the QR code. Both are the one-time portal URL `{PortalUrl}i/{token}`. They do not contain the SIP password. The invite works once and expires after 24 hours.
-6. NodePhone redeems that URL. The user does not type the domain or SIP password. Phone sign-in UI is not part of this portal change.
+6. NodePhone redeems that URL. The user does not type the domain or SIP password.
 
 ## Invite API
 

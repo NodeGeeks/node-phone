@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Clock, Phone, Settings, Users, X } from "lucide-react";
 import { AccountSettings } from "./components/AccountSettings";
+import { PbxSignIn } from "./components/PbxSignIn";
 import { ActiveCallPanel } from "./components/ActiveCallPanel";
 import { CallHistory } from "./components/CallHistory";
 import { Contacts } from "./components/Contacts";
@@ -27,6 +28,11 @@ function Shell() {
   const live = snapshot.calls.filter((call) => !(call.direction === "incoming" && call.phase === "ringing"));
   const activeAccount = snapshot.accounts.find((account) => account.id === snapshot.settings.activeAccountId) ?? snapshot.accounts.find((account) => account.enabled);
   const activeLine = snapshot.lines.find((line) => line.accountId === activeAccount?.id);
+  const onlyAccount = snapshot.accounts.length === 1 ? snapshot.accounts[0] : undefined;
+  const onlyLine = snapshot.lines.find((line) => line.accountId === onlyAccount?.id);
+  const needsSetup =
+    snapshot.ready &&
+    (snapshot.accounts.length === 0 || (Boolean(onlyAccount) && onlyLine?.state !== "registered"));
 
   useEffect(() => {
     if (tab === "history" && snapshot.settings.missedCount > 0) void phone.markHistorySeen();
@@ -56,7 +62,7 @@ function Shell() {
             ))}
           </select>
         </label>
-        <StatusLamp state={activeLine?.state ?? "unregistered"} title={activeLine?.detail ?? "Unregistered"} />
+        <StatusLamp state={activeLine?.state ?? onlyLine?.state ?? "unregistered"} title={activeLine?.detail ?? onlyLine?.detail ?? "Unregistered"} />
       </header>
 
       {snapshot.error ? (
@@ -72,7 +78,12 @@ function Shell() {
 
       <main className="min-h-0 flex-1">
         {!snapshot.ready ? <p className="px-4 py-8 text-center text-sm text-mist">Starting…</p> : null}
-        {snapshot.ready && tab === "phone" ? (
+        {needsSetup ? (
+          <div className="h-full overflow-y-auto px-4 py-4">
+            <PbxSignIn account={onlyAccount ?? null} submitLabel={onlyAccount ? "Save" : "Connect"} />
+          </div>
+        ) : null}
+        {snapshot.ready && !needsSetup && tab === "phone" ? (
           <div className="flex h-full min-h-0 flex-col">
             <ExtensionPresence />
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -81,11 +92,12 @@ function Shell() {
             </div>
           </div>
         ) : null}
-        {snapshot.ready && tab === "history" ? <CallHistory /> : null}
-        {snapshot.ready && tab === "contacts" ? <Contacts /> : null}
-        {snapshot.ready && tab === "settings" ? <AccountSettings /> : null}
+        {snapshot.ready && !needsSetup && tab === "history" ? <CallHistory /> : null}
+        {snapshot.ready && !needsSetup && tab === "contacts" ? <Contacts /> : null}
+        {snapshot.ready && !needsSetup && tab === "settings" ? <AccountSettings /> : null}
       </main>
 
+      {snapshot.accounts.length === 0 ? null : (
       <nav className="grid grid-cols-4 border-t border-line bg-panel/80 px-2 py-2">
         <TabButton label="Phone" icon={Phone} selected={tab === "phone"} onClick={() => setTab("phone")} />
         <TabButton
@@ -98,6 +110,7 @@ function Shell() {
         <TabButton label="Contacts" icon={Users} selected={tab === "contacts"} onClick={() => setTab("contacts")} />
         <TabButton label="Settings" icon={Settings} selected={tab === "settings"} onClick={() => setTab("settings")} />
       </nav>
+      )}
 
       {incoming ? <IncomingCallModal call={incoming} /> : null}
     </div>

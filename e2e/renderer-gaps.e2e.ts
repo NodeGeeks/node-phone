@@ -88,6 +88,18 @@ test("renderer provider, call-control adapter, and UI error paths run in Chromiu
       (window as unknown as { sipDesktop: unknown }).sipDesktop = {
         accounts: { list: async () => accounts, save: async () => accounts, remove: async () => accounts },
         credentials: { get: async () => ({ sipPassword: "x", turnUsername: "", turnCredential: "" }) },
+        sip: { lookup: async () => ({ host: "127.0.0.1", explicitPort: null, wss: [], tls: [], udp: [] }) },
+        invites: {
+          redeem: async () => ({
+            displayName: "Agent",
+            username: "1001",
+            authUsername: "",
+            password: "secret-1001",
+            domain: "127.0.0.1",
+            transport: "ws",
+            websocketUrl: "ws://127.0.0.1:9",
+          }),
+        },
         contacts: { list: async () => [], save: async (contact: unknown) => [contact], remove: async () => [] },
         presence: {
           list: async () => [{ id: "w1", accountId: "acct-1", extension: "1002", label: "Desk" }],
