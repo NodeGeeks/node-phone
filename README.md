@@ -46,6 +46,22 @@ On Linux, `dev` and `preview` start a session bus when `DBUS_SESSION_BUS_ADDRESS
 
 `preview` launches the production build. On a machine without a display, run it under `xvfb-run`.
 
+## Admin portal and invites
+
+An admin portal can sync PBX users and issue a one-time invite link or QR code. The link and QR code are a portal URL (`/i/{token}`). They do not contain the SIP password. The phone redeems that URL through the invite API. The user does not type the domain or SIP password.
+
+The portal source is in [`admin/`](admin/). The AWS template is [`infra/admin-template.yaml`](infra/admin-template.yaml). Deploying that stack is a separate operator step. This repository does not deploy it, a PBX, or the call-records backend.
+
+Local portal:
+
+```bash
+cd admin
+npm install
+npm start
+```
+
+Open `http://127.0.0.1:8787/`. See [`admin/README.md`](admin/README.md) for sign-in, 3CX XAPI, FreePBX/Asterisk lab-style users, the invite API, and how an admin creates an invite.
+
 ## Sign in
 
 The first screen asks the user to open an invite link or scan a QR code. The invite is a one-time portal URL such as `http://127.0.0.1:8787/i/{token}`. The QR code encodes that URL. NodePhone redeems the invite once, receives the SIP account, and registers, so the user does not need to know the PBX domain or password. After sign-in the password is stored in the OS credential store (`safeStorage`) and is not written to the settings file.
@@ -53,6 +69,8 @@ The first screen asks the user to open an invite link or scan a QR code. The inv
 A `nodephone://invite?url=` link is accepted only when it points at that same one-time portal invite. The SIP password is not placed in the invite URL or the QR code. The domain, extension, and password form remains as a fallback. NodePhone looks up the server with SIP DNS (RFC 3263) and tries WSS, then TLS, then UDP. The last successful transport, host, and port are remembered. Advanced fields stay hidden until registration fails, then the screen shows the error and those fields.
 
 Example invite: `http://127.0.0.1:8787/i/{token}`.
+
+## Accounts
 
 Each account can also keep a display name, optional authorization ID, outbound proxy, expiry, STUN servers, optional TURN servers, and an optional voicemail number. The voicemail number starts as `*97`. Clear it to keep the waiting indicator without dialing.
 
