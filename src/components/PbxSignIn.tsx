@@ -394,8 +394,10 @@ function draftFromInvite(account: SipAccount | null | undefined, redeemed: Invit
     domain: redeemed.domain,
     transport: redeemed.transport,
     websocketUrl: redeemed.websocketUrl,
+    trustedCertificatePem: redeemed.trustedCertificatePem,
     autoDiscover: false,
     password: redeemed.password,
+    tlsVerify: true,
   };
 }
 

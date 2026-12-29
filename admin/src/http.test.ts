@@ -1,10 +1,26 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { createLocalAuthConfig } from "./auth.ts";
+import { normalizeConnectionCertificates } from "./certificates.ts";
 import { createHandler } from "./http.ts";
 import { MemoryAdminStore } from "./memory-store.ts";
 import { qrSvg } from "./qr.ts";
+
+function writeCert(dir: string, name: string): string {
+  const key = path.join(dir, `${name}.key`);
+  const cert = path.join(dir, `${name}.crt`);
+  execFileSync(
+    "openssl",
+    ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", `/CN=${name}.local`],
+    { stdio: "ignore" },
+  );
+  return readFileSync(cert, "utf8");
+}
 
 function setup(fetchImpl?: typeof fetch) {
   const store = new MemoryAdminStore();
@@ -184,6 +200,88 @@ test("3CX sync uses Number, AuthID, AuthPassword and reports a concealed secret"
     assert.equal(redeemed.json.domain, "pbx.example.com");
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+});
+
+test("each PBX invite returns only that connection's certificates", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "node-phone-admin-invite-cert-"));
+  try {
+    const certA = writeCert(dir, "pbx-a");
+    const certB = writeCert(dir, "pbx-b");
+    const keyA = readFileSync(path.join(dir, "pbx-a.key"), "utf8");
+    const { handler } = setup();
+    const login = await call(handler, "POST", "/api/auth/login", { username: "admin", password: "nodephone-local" });
+    const cookie = login.cookie;
+
+    const first = await call(
+      handler,
+      "POST",
+      "/api/connections",
+      {
+        kind: "freepbx",
+        name: "PBX A",
+        domain: "a.example.com",
+        transport: "tls",
+        trustedCertificatePem: `${certA}\n${keyA}`,
+      },
+      cookie,
+    );
+    assert.equal(first.status, 201);
+    assert.match(first.json.trustedCertificatePem, /BEGIN CERTIFICATE/);
+    assert.equal(String(first.json.trustedCertificatePem).includes("PRIVATE KEY"), false);
+
+    const second = await call(
+      handler,
+      "POST",
+      "/api/connections",
+      { kind: "freepbx", name: "PBX B", domain: "b.example.com", transport: "wss", trustedCertificatePem: certB },
+      cookie,
+    );
+    assert.equal(second.status, 201);
+    assert.notEqual(first.json.trustedCertificatePem, second.json.trustedCertificatePem);
+
+    const userA = await call(
+      handler,
+      "POST",
+      `/api/connections/${first.json.id}/users`,
+      { extension: "1001", displayName: "A", password: "secret-a" },
+      cookie,
+    );
+    const userB = await call(
+      handler,
+      "POST",
+      `/api/connections/${second.json.id}/users`,
+      { extension: "1002", displayName: "B", password: "secret-b" },
+      cookie,
+    );
+    const inviteA = await call(handler, "POST", `/api/users/${userA.json.id}/invites`, {}, cookie);
+    const inviteB = await call(handler, "POST", `/api/users/${userB.json.id}/invites`, {}, cookie);
+    const redeemedA = await call(handler, "POST", `/api/invites/${inviteA.json.inviteUrl.split("/i/")[1]}/redeem`);
+    const redeemedB = await call(handler, "POST", `/api/invites/${inviteB.json.inviteUrl.split("/i/")[1]}/redeem`);
+    assert.equal(redeemedA.json.domain, "a.example.com");
+    assert.equal(redeemedA.json.trustedCertificatePem, first.json.trustedCertificatePem);
+    assert.equal(redeemedA.json.trustedCertificatePem.includes(certB.trim()), false);
+    assert.equal(String(redeemedA.json.trustedCertificatePem).includes("PRIVATE KEY"), false);
+    assert.equal(redeemedB.json.domain, "b.example.com");
+    assert.equal(redeemedB.json.trustedCertificatePem, second.json.trustedCertificatePem);
+    assert.equal(redeemedB.json.trustedCertificatePem.includes(first.json.trustedCertificatePem), false);
+
+    const updated = await call(
+      handler,
+      "PATCH",
+      `/api/connections/${first.json.id}`,
+      { trustedCertificatePem: certB },
+      cookie,
+    );
+    assert.equal(updated.status, 200);
+    assert.equal(updated.json.trustedCertificatePem, normalizeConnectionCertificates(certB));
+    const listed = await call(handler, "GET", "/api/connections", undefined, cookie);
+    const savedA = listed.json.items.find((item: { id: string }) => item.id === first.json.id);
+    const savedB = listed.json.items.find((item: { id: string }) => item.id === second.json.id);
+    assert.equal(savedA.trustedCertificatePem, updated.json.trustedCertificatePem);
+    assert.equal(savedB.trustedCertificatePem, second.json.trustedCertificatePem);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

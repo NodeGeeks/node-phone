@@ -6,6 +6,7 @@ export interface InviteAccount {
   domain: string;
   transport: "udp" | "tcp" | "tls" | "ws" | "wss";
   websocketUrl: string;
+  trustedCertificatePem: string;
 }
 
 const TRANSPORTS = new Set(["udp", "tcp", "tls", "ws", "wss"]);
@@ -50,7 +51,17 @@ export function parseInviteAccount(input: unknown): InviteAccount {
     domain,
     transport: transport as InviteAccount["transport"],
     websocketUrl: stringField(record.websocketUrl),
+    trustedCertificatePem: inviteCertificates(record.trustedCertificatePem),
   };
+}
+
+function inviteCertificates(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "";
+  if (typeof value !== "string") throw new Error("The invite certificate is not valid.");
+  if (value.length > 65_536) throw new Error("The invite certificate is too long.");
+  const pems = value.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  if (pems.length === 0) throw new Error("The invite certificate is not valid.");
+  return pems.map((item) => item.trim()).join("\n");
 }
 
 function stringField(value: unknown): string {

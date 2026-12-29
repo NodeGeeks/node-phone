@@ -15,6 +15,7 @@ test("redeemInvite returns the SIP account from a one-time portal invite", async
         domain: "pbx.example.com",
         transport: "udp",
         websocketUrl: "",
+        trustedCertificatePem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
       }),
       { status: 200, headers: { "content-type": "application/json" } },
     );
@@ -25,6 +26,7 @@ test("redeemInvite returns the SIP account from a one-time portal invite", async
     assert.equal(account.domain, "pbx.example.com");
     assert.equal(account.password, "secret");
     assert.equal(account.authUsername, "auth-100");
+    assert.match(account.trustedCertificatePem, /BEGIN CERTIFICATE/);
   } finally {
     globalThis.fetch = original;
   }

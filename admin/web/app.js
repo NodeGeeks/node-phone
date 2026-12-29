@@ -159,6 +159,10 @@ function renderHome() {
               <option>udp</option><option>tcp</option><option>tls</option><option>ws</option><option>wss</option>
             </select>
           </label>
+          <label><span>PBX certificate or CA (PEM)</span>
+            <textarea name="trustedCertificatePem" rows="4" placeholder="Paste the certificate installed on this PBX, or its CA. Private keys are not stored."></textarea>
+          </label>
+          <p class="muted">Each PBX connection keeps its own certificates. Invites for this PBX send those public certificates to NodePhone. Do not paste the PBX private key.</p>
           <div id="threecx-fields">
             <label><span>3CX API base URL</span><input name="apiBaseUrl" placeholder="https://pbx.example.com:5001" /></label>
             <label><span>Client ID</span><input name="clientId" autocomplete="off" /></label>
@@ -212,6 +216,7 @@ function renderHome() {
   kind?.addEventListener("change", syncKind);
   syncKind();
   document.getElementById("connect-form")?.addEventListener("submit", onConnect);
+  document.getElementById("cert-form")?.addEventListener("submit", onSaveCertificates);
   app.querySelectorAll("[data-open]").forEach((button) => {
     button.addEventListener("click", () => openConnection(button.getAttribute("data-open")));
   });
@@ -244,6 +249,14 @@ function connectionPanel(selected) {
         <button class="primary" id="sync">Sync users</button>
       </div>
       <p class="muted">${escapeHtml(selected.lastSyncDetail || "Not synced yet.")}</p>
+      <form id="cert-form">
+        <h3>PBX certificates</h3>
+        <p class="muted">These public certificates belong to this PBX only. Invites for this connection send them to NodePhone for TLS and WSS. A second PBX keeps a separate set.</p>
+        <label><span>PBX certificate or CA (PEM)</span>
+          <textarea name="trustedCertificatePem" rows="5">${escapeHtml(selected.trustedCertificatePem || "")}</textarea>
+        </label>
+        <button type="submit">Save certificates</button>
+      </form>
       ${
         selected.kind === "freepbx"
           ? `<form id="lab-form">
@@ -312,6 +325,7 @@ async function onConnect(event) {
     apiBaseUrl: kind === "3cx" ? data.get("apiBaseUrl") : data.get("fpbxApi"),
     clientId: kind === "3cx" ? data.get("clientId") : data.get("fpbxClientId"),
     clientSecret: kind === "3cx" ? data.get("clientSecret") : data.get("fpbxClientSecret"),
+    trustedCertificatePem: data.get("trustedCertificatePem"),
   };
   try {
     state.error = "";
@@ -320,6 +334,24 @@ async function onConnect(event) {
     await openConnection(created.id);
   } catch (err) {
     state.error = err instanceof Error ? err.message : "The connection could not be saved.";
+    render();
+  }
+}
+
+async function onSaveCertificates(event) {
+  event.preventDefault();
+  const data = new FormData(event.target);
+  try {
+    state.error = "";
+    const updated = await api(`/api/connections/${state.selected}`, {
+      method: "PATCH",
+      body: { trustedCertificatePem: data.get("trustedCertificatePem") },
+    });
+    state.connections = state.connections.map((item) => (item.id === updated.id ? updated : item));
+    state.notice = "Certificates saved for this PBX.";
+    render();
+  } catch (err) {
+    state.error = err instanceof Error ? err.message : "The certificates could not be saved.";
     render();
   }
 }

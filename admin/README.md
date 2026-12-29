@@ -11,9 +11,10 @@ This folder is the application. The CloudFormation template is [`infra/admin-tem
 3. Connect a PBX:
    - **3CX.** API base URL, client id, and client secret from Admin → Integrations → API. Sync reads XAPI `Users` fields `Number`, `AuthID`, and `AuthPassword`. The SIP domain is the registrar the phone should use.
    - **FreePBX / Asterisk.** SIP domain and transport, then add users with lab-style credentials (extension, SIP password), the same fields as [`lab/README.md`](../lab/README.md). Optional GraphQL API credentials can sync extensions. This portal does not start Asterisk.
+   - **Certificates.** Paste the PBX certificate or CA PEMs on that connection. Each PBX keeps its own certificates. Private keys are dropped and are not stored.
 4. If 3CX conceals `AuthPassword`, the user row says so. Press **Set new secret**, then rotate that secret on the PBX if the connector could not write it.
 5. Press **Create invite**. Copy the link or show the QR code. Both are the one-time portal URL `{PortalUrl}i/{token}`. They do not contain the SIP password. The invite works once and expires after 24 hours.
-6. NodePhone redeems that URL. The user does not type the domain or SIP password.
+6. NodePhone redeems that URL. The user does not type the domain or SIP password. The redeem response includes the public certificates saved on that PBX connection.
 
 ## Invite API
 
@@ -22,7 +23,8 @@ The invite URL and QR payload are `{base}/i/{token}` only. The token is not the 
 | Method | Path | Auth | Result |
 | --- | --- | --- | --- |
 | `GET` | `/api/invites/{token}` | none | Peek: display name, extension, expiry. No password. Does not consume the invite. |
-| `POST` | `/api/invites/{token}/redeem` | none | One-time redeem. Returns `displayName`, `username`, `authUsername`, `password`, `domain`, `transport`, `websocketUrl`. A second redeem is `410`. |
+| `POST` | `/api/invites/{token}/redeem` | none | One-time redeem. Returns `displayName`, `username`, `authUsername`, `password`, `domain`, `transport`, `websocketUrl`, `trustedCertificatePem`. A second redeem is `410`. |
+| `PATCH` | `/api/connections/{id}` | admin | Save `trustedCertificatePem` for that PBX connection. |
 
 `GET /i/{token}` is the landing page for the same URL.
 
