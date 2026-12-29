@@ -9,6 +9,7 @@ export interface MockInviteAccount {
   domain: string;
   transport: "udp" | "tcp" | "tls" | "ws" | "wss";
   websocketUrl?: string;
+  trustedCertificatePem?: string;
 }
 
 interface StoredInvite {
@@ -82,6 +83,7 @@ export class MockInvitePortal {
         domain: invite.account.domain,
         transport: invite.account.transport,
         websocketUrl: invite.account.websocketUrl ?? "",
+        trustedCertificatePem: invite.account.trustedCertificatePem ?? "",
       });
       return;
     }

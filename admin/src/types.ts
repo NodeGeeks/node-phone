@@ -10,6 +10,8 @@ export interface ConnectionRecord {
   domain: string;
   transport: SipTransport;
   websocketUrl: string;
+  /** Public PEM certificates or CAs for this PBX. Private keys are not stored. */
+  trustedCertificatePem: string;
   /** 3CX XAPI or FreePBX API base URL. Empty for lab-style FreePBX. */
   apiBaseUrl: string;
   createdAt: string;
@@ -67,6 +69,7 @@ export interface InvitePayload {
   domain: string;
   transport: SipTransport;
   websocketUrl: string;
+  trustedCertificatePem: string;
 }
 
 export interface AdminStore {

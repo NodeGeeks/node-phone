@@ -19,6 +19,10 @@ test("account drafts keep a blank voicemail number and reject a bad transport", 
   assert.equal(simple.transport, "wss");
   assert.equal(simple.expires, 300);
   assert.equal(simple.autoDiscover, true);
+  assert.equal(simple.tlsVerify, true);
+  const forced = asAccountDraft({ username: "1001", domain: "pbx.example.com", tlsVerify: false, trustedCertificatePem: "  " });
+  assert.equal(forced.tlsVerify, true);
+  assert.equal(forced.trustedCertificatePem, "");
 });
 
 test("settings, contacts, history, and watched extensions are checked", () => {

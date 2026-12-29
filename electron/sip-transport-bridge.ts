@@ -21,6 +21,7 @@ import {
   type ParsedSipMessage,
 } from "../shared/sip-wire";
 import { parseStunServer, queryStun } from "./stun";
+import { tlsTrustOptions, verifyTlsSocket } from "./certificate-trust";
 
 export interface BridgeOptions extends BridgeStartRequest {
   /** Milliseconds between NAT keepalives. Zero disables them. */
@@ -274,8 +275,7 @@ export class SipTransportBridge {
           ? tls.connect({
               host: options.targetHost,
               port: options.targetPort,
-              servername: options.targetHost,
-              rejectUnauthorized: options.tlsVerify,
+              ...tlsTrustOptions(options.targetHost, options.trustedCertificatePem ?? ""),
             })
           : net.connect({ host: options.targetHost, port: options.targetPort });
       this.stream = socket;
@@ -288,6 +288,17 @@ export class SipTransportBridge {
         }
       };
       const onReady = () => {
+        try {
+          if (options.transport === "tls") {
+            verifyTlsSocket(socket as tls.TLSSocket, options.targetHost, options.trustedCertificatePem ?? "");
+          }
+        } catch (error) {
+          cleanup();
+          socket.destroy();
+          if (this.stream === socket) this.stream = undefined;
+          reject(error instanceof Error ? error : new Error("The server certificate is not trusted."));
+          return;
+        }
         local();
         cleanup();
         resolve(socket);

@@ -8,6 +8,7 @@ import {
   requireAdmin,
   type AuthConfig,
 } from "./auth.ts";
+import { normalizeConnectionCertificates } from "./certificates.ts";
 import { qrSvg } from "./qr.ts";
 import {
   HttpError,
@@ -91,13 +92,16 @@ async function dispatch(request: HttpRequest, deps: HandlerDeps, now: () => Date
   await adminOf(request, deps);
 
   if (method === "GET" && path === "/api/connections") {
-    return json(200, { items: await deps.store.listConnections() });
+    return json(200, { items: (await deps.store.listConnections()).map(publicConnection) });
   }
   if (method === "POST" && path === "/api/connections") return createConnection(request, deps, now);
   const connection = path.match(/^\/api\/connections\/([^/]+)$/);
   if (method === "GET" && connection) {
     const record = await requireConnection(deps.store, decodeURIComponent(connection[1]));
-    return json(200, record);
+    return json(200, publicConnection(record));
+  }
+  if (method === "PATCH" && connection) {
+    return updateConnection(decodeURIComponent(connection[1]), request, deps, now);
   }
   const sync = path.match(/^\/api\/connections\/([^/]+)\/sync$/);
   if (method === "POST" && sync) return syncConnection(decodeURIComponent(sync[1]), deps, now);
@@ -151,6 +155,7 @@ async function createConnection(request: HttpRequest, deps: HandlerDeps, now: ()
     domain,
     transport,
     websocketUrl: stringField(body.websocketUrl),
+    trustedCertificatePem: normalizeConnectionCertificates(body.trustedCertificatePem),
     apiBaseUrl: stringField(body.apiBaseUrl),
     createdAt: stamp,
     updatedAt: stamp,
@@ -168,7 +173,28 @@ async function createConnection(request: HttpRequest, deps: HandlerDeps, now: ()
     throw new HttpError(400, "VALIDATION_ERROR", "3CX client id and client secret are required.");
   }
   await deps.store.putConnection(record, secrets);
-  return json(201, record);
+  return json(201, publicConnection(record));
+}
+
+async function updateConnection(
+  id: string,
+  request: HttpRequest,
+  deps: HandlerDeps,
+  now: () => Date,
+): Promise<HttpResponse> {
+  const connection = await requireConnection(deps.store, id);
+  const secrets = (await deps.store.getConnectionSecrets(id)) ?? { clientId: "", clientSecret: "" };
+  const body = readJson(request);
+  const next: ConnectionRecord = {
+    ...connection,
+    trustedCertificatePem:
+      "trustedCertificatePem" in body
+        ? normalizeConnectionCertificates(body.trustedCertificatePem)
+        : connectionCertificates(connection),
+    updatedAt: now().toISOString(),
+  };
+  await deps.store.putConnection(next, secrets);
+  return json(200, publicConnection(next));
 }
 
 async function syncConnection(id: string, deps: HandlerDeps, now: () => Date): Promise<HttpResponse> {
@@ -214,7 +240,7 @@ async function syncConnection(id: string, deps: HandlerDeps, now: () => Date): P
   }
   const next = { ...connection, lastSyncAt: stamp, lastSyncDetail: detail, updatedAt: stamp };
   await deps.store.putConnection(next, secrets);
-  return json(200, { connection: next, users: (await deps.store.listUsers(connection.id)).map(publicUser) });
+  return json(200, { connection: publicConnection(next), users: (await deps.store.listUsers(connection.id)).map(publicUser) });
 }
 
 async function addLabUser(connectionId: string, request: HttpRequest, deps: HandlerDeps, now: () => Date): Promise<HttpResponse> {
@@ -328,6 +354,7 @@ async function redeemInvite(token: string, deps: HandlerDeps, now: () => Date): 
     domain: connection.domain,
     transport: connection.transport,
     websocketUrl: connection.websocketUrl,
+    trustedCertificatePem: connectionCertificates(connection),
   };
   return json(200, payload);
 }
@@ -394,6 +421,17 @@ async function requireUser(store: AdminStore, id: string): Promise<UserRecord> {
   const found = await store.getUser(id);
   if (!found) throw new HttpError(404, "NOT_FOUND", "User not found.");
   return found;
+}
+
+function connectionCertificates(connection: ConnectionRecord): string {
+  return typeof connection.trustedCertificatePem === "string" ? connection.trustedCertificatePem : "";
+}
+
+function publicConnection(connection: ConnectionRecord): ConnectionRecord {
+  return {
+    ...connection,
+    trustedCertificatePem: connectionCertificates(connection),
+  };
 }
 
 function publicUser(user: UserRecord): PublicUser {

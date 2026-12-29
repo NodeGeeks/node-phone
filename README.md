@@ -48,7 +48,7 @@ On Linux, `dev` and `preview` start a session bus when `DBUS_SESSION_BUS_ADDRESS
 
 ## Admin portal and invites
 
-An admin portal can sync PBX users and issue a one-time invite link or QR code. The link and QR code are a portal URL (`/i/{token}`). They do not contain the SIP password. The phone redeems that URL through the invite API. The user does not type the domain or SIP password.
+An admin portal can sync PBX users and issue a one-time invite link or QR code. The link and QR code are a portal URL (`/i/{token}`). They do not contain the SIP password. The phone redeems that URL through the invite API. The user does not type the domain or SIP password. The admin can attach that PBX certificate or CA PEMs to the PBX connection. Redeeming an invite saves those public certificates on that account for TLS and WSS. A second PBX keeps its own certificates. The private key is not stored or sent.
 
 The portal source is in [`admin/`](admin/). The AWS template is [`infra/admin-template.yaml`](infra/admin-template.yaml). Deploying that stack is a separate operator step. This repository does not deploy it, a PBX, or the call-records backend.
 
@@ -78,6 +78,8 @@ Transports:
 
 - `WSS` and `WS` connect sip.js directly to the WebSocket URL.
 - `UDP` (5060), `TCP` (5060), and `TLS` (5061) start a loopback WebSocket. The main process rewrites Via and Contact, then forwards the message to the trunk. Responses are mapped back so sip.js can match the transaction.
+
+TLS and WSS verify the server certificate against the system trust store. A PBX that uses a private or self-signed certificate will not connect until that certificate or its CA is trusted. An invite can deliver the certificates the admin saved on that PBX connection. For sign-in without an invite, open advanced account settings, choose **Import PBX certificate**, or paste the PEM. Each account keeps its own certificates. NodePhone stores the PEM with the other local account settings and checks the connection against it. Verification stays on. The app does not accept an unmatched certificate, and it does not turn verification off.
 
 Passwords are encrypted with `safeStorage` and kept out of the settings file. If Linux has no secret service, Electron's `basic_text` backend is used. That store is still ciphertext, not the password itself, and the settings screen says so.
 
@@ -175,6 +177,6 @@ The end-to-end suite proves registration, call setup, hold, DTMF, conference sig
 - two-way audio on a real network, including carrier early media
 - hold, transfer, or DTMF against a specific vendor PBX
 - a three-way mix that a far-end person can hear
-- certificate validation against a provider's TLS trunk
+- a specific vendor PBX certificate beyond importing that certificate or its CA
 
 Those need a SIP server. Point an account at one and confirm the registration lamp and a test call. A local registrar for that check is in [`lab/README.md`](lab/README.md).

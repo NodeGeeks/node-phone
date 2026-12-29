@@ -24,6 +24,7 @@ import {
   type SipAccountDraft,
   type SipTransport,
 } from "../shared/types";
+import { normalizeTrustedCertificates } from "./certificate-trust";
 import {
   decryptCallControlToken,
   decryptCallRecordsSecret,
@@ -48,6 +49,7 @@ interface StoredAccount {
   stunServers: string[];
   turnUrls: string[];
   tlsVerify: boolean;
+  trustedCertificatePem?: string;
   voicemailNumber?: string;
   signalingHost?: string;
   signalingPort?: number;
@@ -98,6 +100,8 @@ export class PhoneStore {
       signalingHost: typeof account.signalingHost === "string" ? account.signalingHost : "",
       signalingPort: validPort(account.signalingPort) ? account.signalingPort : 0,
       autoDiscover: account.autoDiscover === true,
+      tlsVerify: true,
+      trustedCertificatePem: typeof account.trustedCertificatePem === "string" ? account.trustedCertificatePem : "",
       hasPassword: Boolean(secrets[account.id]) && account.hasPassword,
       hasTurnCredential: Boolean(secrets[account.id]) && account.hasTurnCredential,
     }));
@@ -126,6 +130,10 @@ export class PhoneStore {
       turnCredential: draft.turnCredential ?? previous?.turnCredential ?? "",
     };
     secrets[id] = await encryptSecret(nextSecret);
+    const trustedCertificatePem =
+      draft.trustedCertificatePem === undefined
+        ? (existing?.trustedCertificatePem ?? "")
+        : storedTrustedCertificate(draft.trustedCertificatePem);
     const stored: StoredAccount = {
       id,
       enabled: draft.enabled,
@@ -139,7 +147,8 @@ export class PhoneStore {
       expires: draft.expires,
       stunServers: draft.stunServers,
       turnUrls: draft.turnUrls,
-      tlsVerify: draft.tlsVerify,
+      tlsVerify: true,
+      trustedCertificatePem,
       voicemailNumber: draft.voicemailNumber.trim(),
       signalingHost: (draft.signalingHost ?? "").trim(),
       signalingPort: validPort(draft.signalingPort) ? draft.signalingPort : 0,
@@ -431,6 +440,12 @@ export class PhoneStore {
     }
     this.store.set("secrets", secrets);
   }
+}
+
+function storedTrustedCertificate(value: string | undefined): string {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed) return "";
+  return normalizeTrustedCertificates(trimmed);
 }
 
 function isWatchedExtension(value: unknown): value is WatchedExtension {

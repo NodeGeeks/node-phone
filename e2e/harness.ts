@@ -183,7 +183,15 @@ export class E2eHarness {
 
 export function inviteUrl(
   harness: E2eHarness,
-  account: { username: string; password: string; displayName?: string; transport?: "WS" | "UDP"; websocketUrl?: string; domain?: string },
+  account: {
+    username: string;
+    password: string;
+    displayName?: string;
+    transport?: "WS" | "UDP";
+    websocketUrl?: string;
+    domain?: string;
+    trustedCertificatePem?: string;
+  },
 ): string {
   return harness.invites.issue({
     displayName: account.displayName ?? account.username,
@@ -192,6 +200,7 @@ export function inviteUrl(
     domain: account.domain ?? "127.0.0.1",
     transport: account.transport === "UDP" ? "udp" : "ws",
     websocketUrl: account.transport === "UDP" ? "" : (account.websocketUrl ?? ""),
+    trustedCertificatePem: account.trustedCertificatePem ?? "",
   });
 }
 

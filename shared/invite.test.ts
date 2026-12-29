@@ -26,6 +26,16 @@ test("invite payload requires SIP username, domain, and password", () => {
     websocketUrl: "",
   });
   assert.equal(account.authUsername, "auth-100");
+  assert.equal(account.trustedCertificatePem, "");
+  const withCert = parseInviteAccount({
+    username: "100",
+    domain: "pbx.example.com",
+    password: "secret",
+    transport: "wss",
+    trustedCertificatePem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----",
+  });
+  assert.match(withCert.trustedCertificatePem, /BEGIN CERTIFICATE/);
+  assert.equal(withCert.trustedCertificatePem.includes("PRIVATE KEY"), false);
   assert.throws(() => parseInviteAccount({ username: "100" }), /missing SIP credentials/);
 });
 

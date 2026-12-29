@@ -22,6 +22,10 @@ const sipDesktop: SipDesktopApi = {
   sip: {
     lookup: (domain) => ipcRenderer.invoke(Ipc.sipLookup, domain),
   },
+  certificates: {
+    choose: () => ipcRenderer.invoke(Ipc.certificatesChoose),
+    describe: (pem) => ipcRenderer.invoke(Ipc.certificatesDescribe, pem),
+  },
   invites: {
     redeem: (inviteUrl) => ipcRenderer.invoke(Ipc.invitesRedeem, inviteUrl),
   },

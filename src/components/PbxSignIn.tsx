@@ -212,7 +212,7 @@ export function PbxSignIn({
       {status && (account || savedId) ? <p className={`text-sm ${failed ? "text-rose" : "text-mist"}`}>{status}</p> : null}
       {failed ? (
         <p className="text-sm text-rose">
-          Registration failed. Check the invite, or enter the domain, extension, and password. Advanced settings are available below.
+          Registration failed. Check the invite, or enter the domain, extension, and password. If the PBX uses a private certificate, import that certificate or its CA in advanced settings.
         </p>
       ) : null}
       {showAdvanced ? (
@@ -300,12 +300,7 @@ function AdvancedFields({ draft, onChange }: { draft: SipAccountDraft; onChange:
       ) : (
         <p className="text-xs text-mist">UDP, TCP, and TLS are translated to a local WebSocket by the app.</p>
       )}
-      {draft.transport === "tls" ? (
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={draft.tlsVerify} onChange={(event) => onChange({ ...draft, tlsVerify: event.target.checked })} />
-          Verify TLS certificate
-        </label>
-      ) : null}
+      <CertificateTrustFields draft={draft} onChange={onChange} />
       <Field
         label="Registration expiry (seconds)"
         value={String(draft.expires)}
@@ -378,7 +373,8 @@ function draftFrom(account?: SipAccount | null): SipAccountDraft {
     expires: account?.expires ?? 300,
     stunServers: account?.stunServers ?? [DEFAULT_STUN],
     turnUrls: account?.turnUrls ?? [],
-    tlsVerify: account?.tlsVerify ?? true,
+    tlsVerify: true,
+    trustedCertificatePem: account?.trustedCertificatePem ?? "",
     voicemailNumber: account?.voicemailNumber ?? DEFAULT_VOICEMAIL_NUMBER,
     signalingHost: account?.signalingHost ?? "",
     signalingPort: account?.signalingPort ?? 0,
@@ -398,8 +394,10 @@ function draftFromInvite(account: SipAccount | null | undefined, redeemed: Invit
     domain: redeemed.domain,
     transport: redeemed.transport,
     websocketUrl: redeemed.websocketUrl,
+    trustedCertificatePem: redeemed.trustedCertificatePem,
     autoDiscover: false,
     password: redeemed.password,
+    tlsVerify: true,
   };
 }
 
@@ -430,6 +428,94 @@ function buildDraft({
     websocketUrl: chosen ? draft.websocketUrl : "",
     signalingPort: chosen ? draft.signalingPort : 0,
   };
+}
+
+function CertificateTrustFields({
+  draft,
+  onChange,
+}: {
+  draft: SipAccountDraft;
+  onChange: (draft: SipAccountDraft) => void;
+}) {
+  const [detail, setDetail] = useState("");
+  const [certError, setCertError] = useState<string | null>(null);
+  const pem = draft.trustedCertificatePem ?? "";
+
+  const describePem = (value: string) => {
+    const describe = window.sipDesktop?.certificates?.describe;
+    if (!value.trim() || !describe) {
+      setDetail("");
+      return;
+    }
+    void describe(value)
+      .then((summary) => {
+        setDetail(`${summary.subject} · ${summary.fingerprint}`);
+        setCertError(null);
+      })
+      .catch((caught: unknown) => {
+        setDetail("");
+        setCertError(caught instanceof Error ? caught.message : "The certificate could not be read.");
+      });
+  };
+
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-mist">
+        TLS and WSS verify the server certificate. Import the certificate installed on the PBX, or its CA, when that certificate is private or self-signed.
+      </p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className="rounded-xl bg-panel-2 px-3 py-2 text-sm"
+          onClick={() => {
+            const choose = window.sipDesktop?.certificates?.choose;
+            if (!choose) {
+              setCertError("Certificate import is not available.");
+              return;
+            }
+            void choose()
+              .then((summary) => {
+                if (!summary) return;
+                onChange({ ...draft, trustedCertificatePem: summary.pem, tlsVerify: true });
+                setDetail(`${summary.subject} · ${summary.fingerprint}`);
+                setCertError(null);
+              })
+              .catch((caught: unknown) => {
+                setCertError(caught instanceof Error ? caught.message : "The certificate could not be imported.");
+              });
+          }}
+        >
+          Import PBX certificate
+        </button>
+        {pem ? (
+          <button
+            type="button"
+            className="rounded-xl bg-panel-2 px-3 py-2 text-sm"
+            onClick={() => {
+              onChange({ ...draft, trustedCertificatePem: "", tlsVerify: true });
+              setDetail("");
+              setCertError(null);
+            }}
+          >
+            Remove certificate
+          </button>
+        ) : null}
+      </div>
+      <label className="block text-sm">
+        <span className="mb-1 block text-mist">PBX certificate or CA (PEM)</span>
+        <textarea
+          value={pem}
+          onChange={(event) => onChange({ ...draft, trustedCertificatePem: event.target.value, tlsVerify: true })}
+          onBlur={() => describePem(pem)}
+          rows={3}
+          placeholder="Paste the PBX certificate or its CA. Leave empty to trust only publicly trusted certificates."
+          className={fieldClass}
+        />
+      </label>
+      {detail ? <p className="text-xs text-mist">{detail}</p> : null}
+      {certError ? <p className="text-xs text-rose">{certError}</p> : null}
+    </div>
+  );
 }
 
 function Field({

@@ -75,11 +75,12 @@ npm run dev</code></pre>
           A <code>nodephone://invite?url=</code> link is accepted only when it points at that same one-time invite.
           The SIP password is not placed in the invite URL or the QR code.
           NodePhone looks up the server with SIP DNS and tries WSS, then TLS, then UDP.
+          If the admin saved certificates on that PBX connection, the invite delivers them and NodePhone stores them on that account.
           The domain, extension, and password form is still available as a fallback.
         </p>
         <p>
           Advanced fields stay hidden until registration fails. After a failure the screen shows the error and those fields,
-          including transport, port, WebSocket URL, authorization ID, STUN, and TURN.
+          including transport, port, WebSocket URL, PBX certificate, authorization ID, STUN, and TURN.
           The last successful transport and port are remembered for the next launch.
         </p>
         <table>
@@ -96,6 +97,7 @@ npm run dev</code></pre>
             <tr><td>Voicemail number</td><td>Starts as <code>*97</code>. Clear it to keep the waiting indicator without dialing.</td></tr>
             <tr><td>Outbound proxy</td><td>Optional host or <code>host:port</code> for an SBC or trunk.</td></tr>
             <tr><td>Transport</td><td>UDP, TCP, TLS, WS, or WSS. Used after a failure or when a payload names one.</td></tr>
+            <tr><td>PBX certificate or CA</td><td>Optional PEM. An invite can supply the certificates saved for that PBX. Without an invite, import or paste the certificate installed on the PBX, or the CA that signed it. Each account keeps its own certificates. TLS and WSS then verify against that certificate. Verification stays on. A certificate that does not match is rejected.</td></tr>
             <tr><td>Registration expiry</td><td>Default <code>300</code> seconds. Allowed range is 60 to 86400.</td></tr>
             <tr><td>STUN servers</td><td>Default <code>stun:stun.l.google.com:19302</code>. One URI per line.</td></tr>
             <tr><td>TURN URLs, username, credential</td><td>Optional. The credential is stored with the SIP password.</td></tr>
@@ -137,7 +139,7 @@ npm run dev</code></pre>
             <tr>
               <td>TLS</td>
               <td>5061</td>
-              <td>Same local bridge, with TLS. <strong>Verify TLS certificate</strong> starts on. Turn it off only for a lab certificate you already trust by other means.</td>
+              <td>Same local bridge, with TLS. The certificate is verified. Import the PBX certificate or its CA when it is private or self-signed.</td>
             </tr>
           </tbody>
         </table>
