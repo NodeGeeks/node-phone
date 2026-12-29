@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { TERMS_VERSION, type TermsStatus } from "../../shared/terms";
 import { controlPhone, executeCallControl, projectCallControl } from "../services/call-control";
 import { SipClientManager } from "../services/SipClientManager";
 import type { SoftphoneSnapshot } from "../types/softphone";
@@ -7,16 +8,54 @@ import type { SoftphoneSnapshot } from "../types/softphone";
 interface SoftphoneContextValue {
   snapshot: SoftphoneSnapshot;
   phone: SipClientManager;
+  terms: TermsStatus | null;
+  acceptTerms: () => Promise<void>;
 }
 
 const SoftphoneContext = createContext<SoftphoneContextValue | null>(null);
 
+const unreadTerms: TermsStatus = {
+  version: TERMS_VERSION,
+  acceptedVersion: "",
+  accepted: false,
+  acceptedAt: "",
+};
+
 export function SoftphoneProvider({ children }: { children: ReactNode }) {
   const [phone] = useState(() => new SipClientManager());
   const snapshot = useSyncExternalStore(phone.subscribe, phone.getSnapshot);
+  const [terms, setTerms] = useState<TermsStatus | null>(null);
 
   useEffect(() => {
     if (typeof window.sipDesktop === "undefined") return;
+    let cancelled = false;
+    const load = window.sipDesktop.terms?.get;
+    if (!load) {
+      queueMicrotask(() => {
+        if (!cancelled) setTerms(unreadTerms);
+      });
+      return;
+    }
+    void load()
+      .then((status) => {
+        if (!cancelled) setTerms(status);
+      })
+      .catch(() => {
+        if (!cancelled) setTerms(unreadTerms);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const acceptTerms = useCallback(async () => {
+    const status = await window.sipDesktop.terms.accept();
+    setTerms(status);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window.sipDesktop === "undefined") return;
+    if (!terms?.accepted) return;
     const token = phone.claim();
     const stopResume = window.sipDesktop.system.onResume(() => {
       void phone.reregisterAll();
@@ -56,9 +95,9 @@ export function SoftphoneProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("offline", offline);
       phone.release(token);
     };
-  }, [phone]);
+  }, [phone, terms?.accepted]);
 
-  const value = useMemo(() => ({ snapshot, phone }), [snapshot, phone]);
+  const value = useMemo(() => ({ snapshot, phone, terms, acceptTerms }), [snapshot, phone, terms, acceptTerms]);
   return <SoftphoneContext.Provider value={value}>{children}</SoftphoneContext.Provider>;
 }
 

@@ -131,6 +131,10 @@ test("renderer screens cover remaining UI statements", { timeout: 90_000 }, asyn
         callControl: { token: async () => "token", publish: () => undefined, result: () => undefined, onCommand: () => () => undefined },
         bridge: { start: async () => ({ wsUrl, localAddress: "127.0.0.1", localPort: 1, advertisedAddress: "127.0.0.1", advertisedPort: 1 }), stop: async () => undefined },
         notify: { incoming: async () => undefined, dismiss: async () => undefined },
+        terms: {
+          get: async () => ({ version: "1", acceptedVersion: "1", accepted: true, acceptedAt: "2026-12-29T00:00:00.000Z" }),
+          accept: async () => ({ version: "1", acceptedVersion: "1", accepted: true, acceptedAt: "2026-12-29T00:00:00.000Z" }),
+        },
         system: {
           encryption: async () => ({ available: true, backend: "test", fallback: false }),
           onResume: (listener: () => void) => {
@@ -147,7 +151,7 @@ test("renderer screens cover remaining UI statements", { timeout: 90_000 }, asyn
       const root = api.createRoot(host);
       root.render(api.createElement(api.SoftphoneProvider, null, api.createElement(api.App)));
       const started = Date.now();
-      while (!document.body.textContent?.includes("SIP softphone") && Date.now() - started < 8000) {
+      while (![...document.querySelectorAll("button")].some((item) => item.textContent?.includes("History")) && Date.now() - started < 8000) {
         await new Promise((resolve) => setTimeout(resolve, 40));
       }
       listeners.resume?.();

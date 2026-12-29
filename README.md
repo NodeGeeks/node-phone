@@ -62,9 +62,15 @@ npm start
 
 Open `http://127.0.0.1:8787/`. See [`admin/README.md`](admin/README.md) for sign-in, 3CX XAPI, FreePBX/Asterisk lab-style users, the invite API, and how an admin creates an invite.
 
+## Terms of service
+
+On first launch, NodePhone shows a development disclaimer and terms of service. Sign-in and calling stay blocked until the user agrees. Agreement is stored on this computer. If the terms version changes, the app asks again. After agreement, **Terms** in the window header opens the same text.
+
+The documentation site includes the same disclaimer and terms in [`docs/terms.html`](docs/terms.html). Those pages are not legal advice.
+
 ## Sign in
 
-The first screen asks the user to open an invite link or scan a QR code. The invite is a one-time portal URL such as `http://127.0.0.1:8787/i/{token}`. The QR code encodes that URL. NodePhone redeems the invite once, receives the SIP account, and registers, so the user does not need to know the PBX domain or password. After sign-in the password is stored in the OS credential store (`safeStorage`) and is not written to the settings file.
+After the terms are accepted, the first screen asks the user to open an invite link or scan a QR code. The invite is a one-time portal URL such as `http://127.0.0.1:8787/i/{token}`. The QR code encodes that URL. NodePhone redeems the invite once, receives the SIP account, and registers, so the user does not need to know the PBX domain or password. After sign-in the password is stored in the OS credential store (`safeStorage`) and is not written to the settings file.
 
 A `nodephone://invite?url=` link is accepted only when it points at that same one-time portal invite. The SIP password is not placed in the invite URL or the QR code. The domain, extension, and password form remains as a fallback. NodePhone looks up the server with SIP DNS (RFC 3263) and tries WSS, then TLS, then UDP. The last successful transport, host, and port are remembered. Advanced fields stay hidden until registration fails, then the screen shows the error and those fields.
 

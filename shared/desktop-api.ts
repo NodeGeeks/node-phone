@@ -21,6 +21,7 @@ import type {
   TrustedCertificateSummary,
 } from "./types";
 import type { InviteAccount } from "./invite";
+import type { TermsStatus } from "./terms";
 
 export interface SipDesktopApi {
   accounts: {
@@ -83,6 +84,10 @@ export interface SipDesktopApi {
   notify: {
     incoming: (notice: IncomingCallNotice) => Promise<void>;
     dismiss: (callId: string) => Promise<void>;
+  };
+  terms: {
+    get: () => Promise<TermsStatus>;
+    accept: () => Promise<TermsStatus>;
   };
   system: {
     encryption: () => Promise<EncryptionStatus>;

@@ -8,6 +8,7 @@ import { Contacts } from "./components/Contacts";
 import { Dialpad } from "./components/Dialpad";
 import { ExtensionPresence } from "./components/ExtensionPresence";
 import { IgnoredCallBanner, IncomingCallModal } from "./components/IncomingCallModal";
+import { TermsScreen } from "./components/TermsOfService";
 import { VoicemailWaiting } from "./components/VoicemailWaiting";
 import { useSoftphone } from "./state/SoftphoneContext";
 import type { LineState } from "./types/softphone";
@@ -15,12 +16,38 @@ import type { LineState } from "./types/softphone";
 type Tab = "phone" | "history" | "contacts" | "settings";
 
 export default function App() {
+  const { terms, acceptTerms } = useSoftphone();
+  const [readingTerms, setReadingTerms] = useState(false);
+
+  if (!terms) {
+    return (
+      <div className="flex h-full flex-col bg-ink">
+        <header className="border-b border-line px-4 py-3">
+          <p className="text-sm font-semibold tracking-wide">NodePhone</p>
+          <p className="text-[11px] text-mist">SIP softphone</p>
+        </header>
+        <p className="px-4 py-8 text-center text-sm text-mist">Starting…</p>
+      </div>
+    );
+  }
+
+  if (!terms.accepted) {
+    return <TermsScreen mode="agree" onAccept={acceptTerms} />;
+  }
+
   return (
-    <Shell />
+    <div className="relative h-full">
+      <Shell onReadTerms={() => setReadingTerms(true)} />
+      {readingTerms ? (
+        <div className="absolute inset-0 z-20">
+          <TermsScreen mode="read" onClose={() => setReadingTerms(false)} />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
-function Shell() {
+function Shell({ onReadTerms }: { onReadTerms: () => void }) {
   const { snapshot, phone } = useSoftphone();
   const [tab, setTab] = useState<Tab>("phone");
   const incoming = snapshot.calls.find((call) => call.direction === "incoming" && call.phase === "ringing" && !call.ignored);
@@ -63,6 +90,9 @@ function Shell() {
           </select>
         </label>
         <StatusLamp state={activeLine?.state ?? onlyLine?.state ?? "unregistered"} title={activeLine?.detail ?? onlyLine?.detail ?? "Unregistered"} />
+        <button type="button" className="shrink-0 text-xs text-mist" onClick={onReadTerms}>
+          Terms
+        </button>
       </header>
 
       {snapshot.error ? (

@@ -80,6 +80,10 @@ const sipDesktop: SipDesktopApi = {
     incoming: (notice) => ipcRenderer.invoke(Ipc.notifyIncoming, notice),
     dismiss: (callId) => ipcRenderer.invoke(Ipc.notifyDismiss, callId),
   },
+  terms: {
+    get: () => ipcRenderer.invoke(Ipc.termsGet),
+    accept: () => ipcRenderer.invoke(Ipc.termsAccept),
+  },
   system: {
     encryption: () => ipcRenderer.invoke(Ipc.encryptionStatus),
     onResume: (listener) => listen(IpcEvent.resume, () => listener()),

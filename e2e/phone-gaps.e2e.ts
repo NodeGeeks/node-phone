@@ -616,7 +616,7 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     await page.getByRole("button", { name: "Add contact" }).click();
 
     await page.reload();
-    await page.getByText("SIP softphone").waitFor({ timeout: 20_000 });
+    await page.getByText("SIP softphone", { exact: true }).waitFor({ timeout: 20_000 });
 
     await harness.electronApp?.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.close();
