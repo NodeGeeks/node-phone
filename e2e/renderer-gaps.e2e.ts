@@ -123,6 +123,10 @@ test("renderer provider, call-control adapter, and UI error paths run in Chromiu
         },
         bridge: { start: async () => ({ wsUrl: "ws://127.0.0.1:9", localAddress: "127.0.0.1", localPort: 1, advertisedAddress: "127.0.0.1", advertisedPort: 1 }), stop: async () => undefined },
         notify: { incoming: async () => undefined, dismiss: async () => undefined },
+        terms: {
+          get: async () => ({ version: "1", acceptedVersion: "1", accepted: true, acceptedAt: "2026-12-29T00:00:00.000Z" }),
+          accept: async () => ({ version: "1", acceptedVersion: "1", accepted: true, acceptedAt: "2026-12-29T00:00:00.000Z" }),
+        },
         system: {
           encryption: async () => ({ available: true, backend: "test", fallback: true }),
           onResume: (listener: () => void) => {

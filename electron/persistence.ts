@@ -24,6 +24,7 @@ import {
   type SipAccountDraft,
   type SipTransport,
 } from "../shared/types";
+import { TERMS_VERSION, termsAccepted, type TermsStatus } from "../shared/terms";
 import { normalizeTrustedCertificates } from "./certificate-trust";
 import {
   decryptCallControlToken,
@@ -67,6 +68,8 @@ interface Database {
   settings: AppSettings;
   callRecordsSecret: string;
   callControlToken: string;
+  termsAcceptedVersion: string;
+  termsAcceptedAt: string;
 }
 
 const HISTORY_LIMIT = 500;
@@ -87,6 +90,8 @@ export class PhoneStore {
         settings: emptySettings(),
         callRecordsSecret: "",
         callControlToken: "",
+        termsAcceptedVersion: "",
+        termsAcceptedAt: "",
       },
     });
     this.scrubPlaintextSecrets();
@@ -299,6 +304,27 @@ export class PhoneStore {
     const settings = this.store.get("settings");
     this.store.set("settings", { ...settings, missedCount: 0 });
     return 0;
+  }
+
+  getTermsStatus(): TermsStatus {
+    const acceptedVersion = typeof this.store.get("termsAcceptedVersion") === "string" ? this.store.get("termsAcceptedVersion") : "";
+    const acceptedAt = typeof this.store.get("termsAcceptedAt") === "string" ? this.store.get("termsAcceptedAt") : "";
+    return {
+      version: TERMS_VERSION,
+      acceptedVersion,
+      accepted: termsAccepted(acceptedVersion),
+      acceptedAt,
+    };
+  }
+
+  hasAcceptedCurrentTerms(): boolean {
+    return this.getTermsStatus().accepted;
+  }
+
+  acceptCurrentTerms(): TermsStatus {
+    this.store.set("termsAcceptedVersion", TERMS_VERSION);
+    this.store.set("termsAcceptedAt", new Date().toISOString());
+    return this.getTermsStatus();
   }
 
   getSettings(): AppSettings {

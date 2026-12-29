@@ -58,7 +58,7 @@ export class E2eHarness {
     });
   }
 
-  async launchPhone(): Promise<Page> {
+  async launchPhone(options?: { acceptTerms?: boolean }): Promise<Page> {
     const coverageDir = process.env.NODEPHONE_COVERAGE_DIR;
     if (coverageDir) mkdirSync(path.join(coverageDir, "electron-main"), { recursive: true });
     this.electronApp = await electron.launch({
@@ -94,7 +94,8 @@ export class E2eHarness {
         }
       });
     }
-    await this.page.getByText("SIP softphone").waitFor({ timeout: 20_000 });
+    await this.page.getByText("SIP softphone", { exact: true }).waitFor({ timeout: 20_000 });
+    if (options?.acceptTerms !== false) await acceptTerms(this.page);
     return this.page;
   }
 
@@ -202,6 +203,14 @@ export function inviteUrl(
     websocketUrl: account.transport === "UDP" ? "" : (account.websocketUrl ?? ""),
     trustedCertificatePem: account.trustedCertificatePem ?? "",
   });
+}
+
+export async function acceptTerms(page: Page): Promise<void> {
+  const agree = page.getByRole("button", { name: "Agree and continue" });
+  if ((await agree.count()) === 0) return;
+  await page.getByLabel("I agree to the terms of service").check();
+  await agree.click();
+  await agree.waitFor({ state: "hidden", timeout: 10_000 });
 }
 
 export async function registerAccount(

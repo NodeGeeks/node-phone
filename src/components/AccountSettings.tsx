@@ -84,6 +84,7 @@ export function AccountSettings() {
       <AudioSettings />
       <CallRecordsSettings />
       <CallControlSettings />
+      <p className="text-xs text-mist">Open Terms in the window header to read the terms of service and development disclaimer again.</p>
     </div>
   );
 }

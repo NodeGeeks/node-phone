@@ -41,6 +41,7 @@ import {
   asWatchedExtension,
 } from "./validate";
 import { Ipc, IpcEvent } from "../shared/ipc";
+import { TERMS_BLOCKED_MESSAGE } from "../shared/terms";
 import type { BridgeStartRequest, IncomingCallNotice, SipTransport } from "../shared/types";
 
 const hasLock = app.requestSingleInstanceLock();
@@ -105,7 +106,7 @@ async function boot(): Promise<void> {
   missedCount = store.getSettings().missedCount;
   installPermissions();
   installIpc();
-  await syncCallControl();
+  if (store.hasAcceptedCurrentTerms()) await syncCallControl();
   createWindow();
   createTray();
   powerMonitor.on("resume", () => broadcast(IpcEvent.resume));
@@ -205,7 +206,7 @@ function showWindow(): void {
 function deliverProvision(payload: string): void {
   const trimmed = payload.trim();
   if (!trimmed) return;
-  if (!mainWindow || mainWindow.webContents.isDestroyed()) {
+  if (!store?.hasAcceptedCurrentTerms() || !mainWindow || mainWindow.webContents.isDestroyed()) {
     pendingProvision = trimmed;
     return;
   }
@@ -409,11 +410,27 @@ function installIpc(): void {
     dismissIncoming(asId(payload));
   });
   handle(Ipc.encryptionStatus, () => encryptionStatus());
+  handle(Ipc.termsGet, () => phone().getTermsStatus(), { allowBeforeTerms: true });
+  handle(Ipc.termsAccept, async () => {
+    const status = phone().acceptCurrentTerms();
+    await syncCallControl();
+    if (pendingProvision) {
+      const payload = pendingProvision;
+      pendingProvision = "";
+      deliverProvision(payload);
+    }
+    return status;
+  }, { allowBeforeTerms: true });
 }
 
-function handle(channel: string, fn: (payload: unknown) => unknown): void {
+const TERMS_OPEN = new Set<string>([Ipc.termsGet, Ipc.termsAccept]);
+
+function handle(channel: string, fn: (payload: unknown) => unknown, options?: { allowBeforeTerms?: boolean }): void {
   ipcMain.handle(channel, async (_event, payload: unknown) => {
     try {
+      if (!options?.allowBeforeTerms && !TERMS_OPEN.has(channel) && !store?.hasAcceptedCurrentTerms()) {
+        throw new Error(TERMS_BLOCKED_MESSAGE);
+      }
       return await fn(payload);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Request failed.";
@@ -529,6 +546,12 @@ function records(): CallRecordsSync {
 
 async function syncCallControl(): Promise<void> {
   if (!store) return;
+  if (!store.hasAcceptedCurrentTerms()) {
+    callControlPort = -1;
+    await callControl?.stop();
+    callControl = null;
+    return;
+  }
   const settings = store.getSettings().callControl;
   callControlToken = await store.getCallControlToken();
   if (!settings.enabled || !callControlToken) {
@@ -560,6 +583,9 @@ async function syncCallControl(): Promise<void> {
 }
 
 function askPhone(command: CallControlCommand): Promise<CallControlResponse> {
+  if (!store?.hasAcceptedCurrentTerms()) {
+    return Promise.resolve({ status: 503, body: { error: TERMS_BLOCKED_MESSAGE } });
+  }
   if (!mainWindow || mainWindow.webContents.isDestroyed()) {
     return Promise.resolve({ status: 503, body: { error: "The phone window is not open." } });
   }

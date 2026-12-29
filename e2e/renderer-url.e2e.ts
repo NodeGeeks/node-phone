@@ -36,8 +36,8 @@ test("dev renderer URL and missing preload fallback still open a window", { time
   });
   try {
     const page = await app.firstWindow();
-    await page.getByText("SIP softphone").waitFor({ timeout: 20_000 });
-    assert.equal(await page.getByText("SIP softphone").count(), 1);
+    await page.getByText("SIP softphone", { exact: true }).waitFor({ timeout: 20_000 });
+    assert.equal(await page.getByText("SIP softphone", { exact: true }).count(), 1);
   } finally {
     await app.close().catch(() => undefined);
     await new Promise<void>((resolve) => server.close(() => resolve()));

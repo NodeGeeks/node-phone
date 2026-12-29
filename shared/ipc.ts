@@ -25,6 +25,8 @@ export const Ipc = {
   notifyIncoming: "notify:incoming",
   notifyDismiss: "notify:dismiss",
   encryptionStatus: "system:encryption",
+  termsGet: "terms:get",
+  termsAccept: "terms:accept",
   callRecordsCreate: "call-records:create",
   callRecordsPatch: "call-records:patch",
   recordingsList: "recordings:list",
