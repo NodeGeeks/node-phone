@@ -1,15 +1,17 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   Menu,
   Notification,
   powerMonitor,
   session,
   Tray,
   ipcMain,
+  type Certificate,
 } from "electron";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseCallControlState, type CallControlCommand, type CallControlResponse, type CallControlState } from "../shared/call-control";
 import { resolveCallRecordsConfig } from "./call-records-config";
@@ -20,6 +22,12 @@ import { listCallRecordings, parseRecordingSave, recordingsFolder, saveCallRecor
 import { phoneIcon } from "./icon";
 import { PhoneStore } from "./persistence";
 import { SipTransportBridge } from "./sip-transport-bridge";
+import {
+  normalizeTrustedCertificates,
+  peerMatchesTrust,
+  summarizeTrustedCertificates,
+  trustedPemsForHostname,
+} from "./certificate-trust";
 import { lookupSipServer } from "./sip-dns";
 import { redeemInvite } from "./invite";
 import {
@@ -85,6 +93,7 @@ async function boot(): Promise<void> {
     app.setAsDefaultProtocolClient("nodephone");
   }
   store = new PhoneStore();
+  installCertificateTrust();
   callRecords = new CallRecordsSync(async () => {
     if (!store) return null;
     return resolveCallRecordsConfig(
@@ -220,6 +229,75 @@ function broadcast(channel: string, payload?: unknown): void {
   }
 }
 
+function installCertificateTrust(): void {
+  session.defaultSession.setCertificateVerifyProc((request, callback) => {
+    if (request.errorCode === 0) {
+      callback(-3);
+      return;
+    }
+    const trusted = trustedPemsForHostname(request.hostname, store?.listAccounts() ?? []);
+    if (trusted && electronCertificateTrusted(request.hostname, request.certificate, trusted)) {
+      callback(0);
+      return;
+    }
+    callback(-3);
+  });
+  app.on("certificate-error", (event, _webContents, url, _error, certificate, callback) => {
+    let hostname: string;
+    try {
+      hostname = new URL(url).hostname;
+    } catch {
+      callback(false);
+      return;
+    }
+    const trusted = trustedPemsForHostname(hostname, store?.listAccounts() ?? []);
+    if (trusted && electronCertificateTrusted(hostname, certificate, trusted)) {
+      event.preventDefault();
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+}
+
+function electronCertificateTrusted(hostname: string, certificate: Certificate, trustedPem: string): boolean {
+  const leafPem = certificate.data;
+  if (!leafPem) return false;
+  return peerMatchesTrust(hostname, leafPem, issuerPems(certificate), trustedPem);
+}
+
+function issuerPems(certificate: Certificate): string[] {
+  const pems: string[] = [];
+  const seen = new Set<string>();
+  let current = certificate.issuerCert;
+  while (current?.data) {
+    const key = current.fingerprint || current.data;
+    if (seen.has(key)) break;
+    seen.add(key);
+    pems.push(current.data);
+    if (!current.issuerCert || current.issuerCert === current) break;
+    current = current.issuerCert;
+  }
+  return pems;
+}
+
+async function chooseTrustedCertificate(): Promise<ReturnType<typeof summarizeTrustedCertificates> | null> {
+  const picked = await dialog.showOpenDialog({
+    title: "Choose the PBX certificate or its CA",
+    properties: ["openFile"],
+    filters: [{ name: "Certificates", extensions: ["pem", "crt", "cer", "cert"] }],
+  });
+  const file = picked.filePaths[0];
+  if (picked.canceled || !file) return null;
+  return summarizeTrustedCertificates(readFileSync(file));
+}
+
+function asCertificateText(input: unknown): string {
+  if (typeof input !== "string") throw new Error("Paste a PEM certificate.");
+  if (input.length > 65_536) throw new Error("The certificate is too long.");
+  return input;
+}
+
 function installPermissions(): void {
   const allowed = new Set(["media", "camera", "mediaKeySystem", "notifications", "audioCapture", "speaker-selection"]);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
@@ -257,6 +335,8 @@ function installIpc(): void {
     return phone().rememberConnection(parsed.id, parsed.remembered);
   });
   handle(Ipc.sipLookup, (payload) => lookupSipServer(asLookupDomain(payload)));
+  handle(Ipc.certificatesChoose, () => chooseTrustedCertificate());
+  handle(Ipc.certificatesDescribe, (payload) => summarizeTrustedCertificates(asCertificateText(payload)));
   handle(Ipc.invitesRedeem, (payload) => redeemInvite(payload));
   handle(Ipc.credentialsGet, (payload) => phone().getSecret(asId(payload)));
   handle(Ipc.contactsList, () => phone().listContacts());
@@ -426,9 +506,20 @@ function asBridgeRequest(input: unknown): BridgeStartRequest {
     transport: transport as Exclude<SipTransport, "ws" | "wss">,
     targetHost,
     targetPort,
-    tlsVerify: record.tlsVerify !== false,
+    tlsVerify: true,
+    trustedCertificatePem: trustedCertificateForBridge(record),
     stunServer,
   };
+}
+
+function trustedCertificateForBridge(record: Record<string, unknown>): string {
+  const accountId = typeof record.accountId === "string" ? record.accountId : "";
+  const saved = store?.listAccounts().find((account) => account.id === accountId);
+  if (saved?.trustedCertificatePem) return saved.trustedCertificatePem;
+  if (typeof record.trustedCertificatePem === "string" && record.trustedCertificatePem.trim()) {
+    return normalizeTrustedCertificates(record.trustedCertificatePem);
+  }
+  return "";
 }
 
 function records(): CallRecordsSync {

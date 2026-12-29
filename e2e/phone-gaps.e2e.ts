@@ -176,7 +176,7 @@ test("settings, persistence, IPC, and window lifecycle cover remaining phone pat
     await page.getByLabel("Voicemail number").fill("");
     await page.getByLabel("Outbound proxy").fill("127.0.0.1");
     await page.getByLabel("Transport").selectOption("tls");
-    await page.getByLabel("Verify TLS certificate").uncheck();
+    await page.getByLabel("PBX certificate or CA (PEM)").fill("");
     await page.getByLabel("Registration expiry (seconds)").fill("300");
     await page.getByLabel("STUN servers").fill("stun:127.0.0.1:3478");
     await page.getByLabel("TURN URLs").fill("turn:127.0.0.1:3478");

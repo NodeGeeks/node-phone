@@ -18,6 +18,7 @@ import type {
   SipAccount,
   SipAccountDraft,
   SipLookupResult,
+  TrustedCertificateSummary,
 } from "./types";
 import type { InviteAccount } from "./invite";
 
@@ -30,6 +31,10 @@ export interface SipDesktopApi {
   };
   sip: {
     lookup: (domain: string) => Promise<SipLookupResult>;
+  };
+  certificates: {
+    choose: () => Promise<TrustedCertificateSummary | null>;
+    describe: (pem: string) => Promise<TrustedCertificateSummary>;
   };
   invites: {
     redeem: (inviteUrl: string) => Promise<InviteAccount>;

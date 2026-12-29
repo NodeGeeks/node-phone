@@ -1078,7 +1078,8 @@ export class SipClientManager {
       transport: account.transport,
       targetHost: target.host,
       targetPort: target.port,
-      tlsVerify: account.tlsVerify,
+      tlsVerify: true,
+      trustedCertificatePem: account.trustedCertificatePem,
       stunServer: account.stunServers[0],
     });
     return bridge.wsUrl;

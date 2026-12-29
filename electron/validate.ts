@@ -47,7 +47,8 @@ export function asAccountDraft(input: unknown): SipAccountDraft {
     expires,
     stunServers: stunServers.length > 0 ? stunServers : [DEFAULT_STUN],
     turnUrls,
-    tlsVerify: record.tlsVerify !== false,
+    tlsVerify: true,
+    trustedCertificatePem: asTrustedCertificatePem(record.trustedCertificatePem),
     voicemailNumber: asVoicemailNumber(record.voicemailNumber),
     signalingHost: asString(record.signalingHost ?? "", "signalingHost", 253),
     signalingPort,
@@ -205,6 +206,13 @@ function asRecord(input: unknown, label: string): Record<string, unknown> {
     throw new Error(`Invalid ${label}.`);
   }
   return input as Record<string, unknown>;
+}
+
+function asTrustedCertificatePem(input: unknown): string {
+  if (input === undefined || input === null || input === "") return "";
+  if (typeof input !== "string") throw new Error("trustedCertificatePem must be text.");
+  if (input.length > 65_536) throw new Error("The certificate is too long.");
+  return input.trim();
 }
 
 function asVoicemailNumber(input: unknown): string {

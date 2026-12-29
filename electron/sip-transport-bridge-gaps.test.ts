@@ -102,9 +102,10 @@ test("UDP bridge drops unparseable client messages and answers a local STUN quer
 async function exerciseStream(transport: "tcp" | "tls"): Promise<void> {
   const received: string[] = [];
   const certDir = transport === "tls" ? mkdtempSync(path.join(os.tmpdir(), "node-phone-tls-")) : "";
+  const tlsMaterial = transport === "tls" ? tlsOptions(certDir) : undefined;
   const server =
     transport === "tls"
-      ? tls.createServer(tlsOptions(certDir), (socket) => attachSipPeer(socket, received))
+      ? tls.createServer(tlsMaterial ?? {}, (socket) => attachSipPeer(socket, received))
       : net.createServer((socket) => attachSipPeer(socket, received));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const address = server.address();
@@ -115,7 +116,8 @@ async function exerciseStream(transport: "tcp" | "tls"): Promise<void> {
     transport,
     targetHost: "127.0.0.1",
     targetPort: port,
-    tlsVerify: false,
+    tlsVerify: true,
+    trustedCertificatePem: typeof tlsMaterial?.cert === "string" ? tlsMaterial.cert : tlsMaterial?.cert?.toString(),
     keepaliveMs: 40,
   });
   try {
@@ -158,8 +160,26 @@ function attachSipPeer(socket: net.Socket, received: string[]): void {
 function tlsOptions(dir: string): tls.TlsOptions {
   const key = path.join(dir, "key.pem");
   const cert = path.join(dir, "cert.pem");
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"], {
-    stdio: "ignore",
-  });
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-days",
+      "1",
+      "-nodes",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
   return { key: readFileSync(key), cert: readFileSync(cert) };
 }

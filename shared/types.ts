@@ -14,6 +14,8 @@ export interface SipAccount {
   stunServers: string[];
   turnUrls: string[];
   tlsVerify: boolean;
+  /** PEM for the PBX certificate or its CA. Empty or omitted means system trust only. */
+  trustedCertificatePem?: string;
   /** Dialed to check voicemail. Empty means the indicator is shown and nothing is dialed. */
   voicemailNumber: string;
   /** Last successful signaling host. Empty means the SIP domain or outbound proxy. */
@@ -41,6 +43,7 @@ export interface SipAccountDraft {
   stunServers: string[];
   turnUrls: string[];
   tlsVerify: boolean;
+  trustedCertificatePem?: string;
   voicemailNumber: string;
   signalingHost?: string;
   signalingPort?: number;
@@ -165,7 +168,14 @@ export interface BridgeStartRequest {
   targetHost: string;
   targetPort: number;
   tlsVerify: boolean;
+  trustedCertificatePem?: string;
   stunServer?: string;
+}
+
+export interface TrustedCertificateSummary {
+  pem: string;
+  subject: string;
+  fingerprint: string;
 }
 
 export interface BridgeStartResult {

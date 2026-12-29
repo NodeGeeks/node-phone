@@ -79,6 +79,8 @@ Transports:
 - `WSS` and `WS` connect sip.js directly to the WebSocket URL.
 - `UDP` (5060), `TCP` (5060), and `TLS` (5061) start a loopback WebSocket. The main process rewrites Via and Contact, then forwards the message to the trunk. Responses are mapped back so sip.js can match the transaction.
 
+TLS and WSS verify the server certificate against the system trust store. A PBX that uses a private or self-signed certificate will not connect until you import that certificate or its CA. In advanced account settings, choose **Import PBX certificate** or paste the PEM. NodePhone stores the PEM with the other local account settings and checks the connection against it. Verification stays on. The app does not accept an unmatched certificate, and it does not turn verification off.
+
 Passwords are encrypted with `safeStorage` and kept out of the settings file. If Linux has no secret service, Electron's `basic_text` backend is used. That store is still ciphertext, not the password itself, and the settings screen says so.
 
 ## Calls
@@ -175,6 +177,6 @@ The end-to-end suite proves registration, call setup, hold, DTMF, conference sig
 - two-way audio on a real network, including carrier early media
 - hold, transfer, or DTMF against a specific vendor PBX
 - a three-way mix that a far-end person can hear
-- certificate validation against a provider's TLS trunk
+- a specific vendor PBX certificate beyond importing that certificate or its CA
 
 Those need a SIP server. Point an account at one and confirm the registration lamp and a test call. A local registrar for that check is in [`lab/README.md`](lab/README.md).

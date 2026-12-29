@@ -4,6 +4,8 @@ export const Ipc = {
   accountsRemove: "accounts:remove",
   accountsRemember: "accounts:remember",
   sipLookup: "sip:lookup",
+  certificatesChoose: "certificates:choose",
+  certificatesDescribe: "certificates:describe",
   invitesRedeem: "invites:redeem",
   credentialsGet: "credentials:get",
   contactsList: "contacts:list",
